@@ -358,7 +358,8 @@ function harness(state: WriteState, commitResponse?: (body: Record<string, unkno
         assert.equal(init?.method, "GET");
         return Response.json(state);
       }
-      assert.ok(String(input).endsWith("/manufacturing_commit_with_qc_quantities")
+      assert.ok(String(input).endsWith("/manufacturing_rename_shop_account")
+        || String(input).endsWith("/manufacturing_commit_with_qc_quantities")
         || String(input).endsWith("/manufacturing_commit_with_operation_location")
         || String(input).endsWith("/manufacturing_update_requirement_notes")
         || String(input).endsWith("/manufacturing_set_requirement_obsolete")

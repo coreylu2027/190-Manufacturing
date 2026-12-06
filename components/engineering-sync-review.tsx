@@ -17,7 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatShortDateTime } from "@/lib/date-format";
 import {
-  describeSyncResult, SYNC_CHANGE_LABELS, syncChangeCounts,
+  describeSyncResult, SYNC_CHANGE_LABELS, syncChangeCounts, syncChangeInScope,
   type StoredSyncReview, type SyncChange, type SyncChangeKind, type SyncProposalStatus, type SyncProposalSummary, type SyncReview,
 } from "@/lib/engineering-sync-review";
 import { invalidateManufacturingQueries } from "@/lib/query-keys";
@@ -188,8 +188,8 @@ function ProposalView({ id }: { id: string }) {
   }, [review]);
   const exclusions = [...excluded].filter((exclusionId) => validIds.has(exclusionId));
   const rootSkipped = (root: string | null) => Boolean(root && excluded.has(`root:${root}`));
-  const applied = (change: SyncChange) => !excluded.has(change.id) && !rootSkipped(change.root);
-  const reviewable = review?.changes.filter((change) => change.kind !== "membership") ?? [];
+  const applied = (change: SyncChange) => !excluded.has(change.id) && syncChangeInScope(change, excluded);
+  const reviewable = review?.changes ?? [];
   const appliedCount = reviewable.filter(applied).length;
   const skippedFields = reviewable.filter(applied).flatMap((change) => change.fields).filter((field) => excluded.has(field.id)).length;
   const skippedSummary = [reviewable.length - appliedCount && plural(reviewable.length - appliedCount, "change"),
@@ -300,7 +300,7 @@ function ProposalView({ id }: { id: string }) {
           ) : (
             <ul className="divide-y">
               {(showAll ? visible : visible.slice(0, INITIAL_ROWS)).map((change) => (
-                <ChangeRow key={change.id} change={change} applied={applied(change)} rootSkipped={rootSkipped(change.root)}
+                <ChangeRow key={change.id} change={change} applied={applied(change)} rootSkipped={!syncChangeInScope(change, excluded)}
                   disabled={busy || stale} excluded={excluded} onToggle={setApplied} />
               ))}
             </ul>
@@ -314,7 +314,7 @@ function ProposalView({ id }: { id: string }) {
             <Input value={note} maxLength={2000} disabled={busy} onChange={(event) => setNote(event.target.value)} className="h-9 md:w-72" placeholder="Note for the record (optional)" />
             <div className="flex gap-2">
               <Button variant="outline" disabled={busy} onClick={() => openConfirm("deny")}><Ban />Deny</Button>
-              <Button disabled={busy || stale || allRootsSkipped} onClick={() => openConfirm("approve")}><CircleCheck />Approve</Button>
+              <Button disabled={busy || stale || (allRootsSkipped && !review.allowsMembershipOnly)} onClick={() => openConfirm("approve")}><CircleCheck />Approve</Button>
             </div>
           </div>
         </>
@@ -388,7 +388,7 @@ function ChangeRow({ change, applied, rootSkipped, disabled, excluded, onToggle 
         {change.details.length > 0 && <p className="break-words text-xs text-muted-foreground">{change.details.join(" · ")}</p>}
         {change.warnings.map((warning) => <p key={warning} className="flex items-start gap-1.5 text-xs font-medium text-amber-800 dark:text-amber-300"><TriangleAlert className="mt-px size-3.5 shrink-0" />{warning}</p>)}
         {change.notes.map((changeNote) => <p key={changeNote} className="flex items-start gap-1.5 text-xs text-muted-foreground"><Info className="mt-px size-3.5 shrink-0" />{changeNote}</p>)}
-        {!applied && <p className="text-xs font-semibold">{rootSkipped ? "Skipped with its root." : SKIPPED_MEANING[change.kind]}</p>}
+        {!applied && <p className="text-xs font-semibold">{rootSkipped ? "Skipped with its requirements or root." : SKIPPED_MEANING[change.kind]}</p>}
         {change.blockedReason && change.kind !== "membership" && <p className="text-xs text-muted-foreground">{change.blockedReason}</p>}
       </div>
     </li>
@@ -409,7 +409,7 @@ function ChangeTitle({ title }: { title: string }) {
 function DecisionSummary({ proposal }: { proposal: ProposalDetail }) {
   if (proposal.status === "superseded") return <Banner tone="info" icon={Info}><p>A newer sync replaced this one. Nothing from it was committed.</p></Banner>;
   const applied = proposal.review?.changes.filter((change) => change.applied).length ?? 0;
-  const total = proposal.review?.changes.filter((change) => change.kind !== "membership").length ?? 0;
+  const total = proposal.review?.changes.length ?? 0;
   return (
     <Banner tone="info" icon={proposal.status === "approved" ? CircleCheck : Ban}>
       <p className="font-semibold">

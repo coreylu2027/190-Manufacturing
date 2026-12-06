@@ -77,11 +77,9 @@ export async function findShopNameOwner(
   name: string,
   exceptUserId: string,
 ) {
-  const { data, error } = await admin.from("profiles").select("id, display_name");
+  const { data, error } = await admin.rpc("manufacturing_shop_name_owner", { p_name: name, p_except: exceptUserId });
   if (error) throw new Error(error.message);
-  const key = name.trim().toLocaleLowerCase();
-  return data.find((profile) => profile.id !== exceptUserId
-    && String(profile.display_name ?? "").trim().toLocaleLowerCase() === key)?.id ?? null;
+  return data as string | null;
 }
 
 export async function recordSiteVisit(userId: string) {

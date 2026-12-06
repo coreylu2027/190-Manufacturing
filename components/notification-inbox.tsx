@@ -69,12 +69,18 @@ export function NotificationInbox({ userId }: { userId: string | null }) {
       .on(
         "postgres_changes",
         {
-          event: "INSERT",
+          event: "*",
           schema: "public",
           table: "notifications",
           filter: `recipient_id=eq.${userId}`,
         },
         (payload) => {
+          if (payload.eventType === "DELETE") return;
+          if (payload.new.read_at) {
+            queryClient.setQueryData<NotificationsResponse>(["notifications"], (existing) =>
+              existing && { notifications: existing.notifications.filter((item) => item.id !== payload.new.id) });
+            return;
+          }
           const notification = notificationFromRecord(payload.new);
           if (!notification) return;
           queryClient.setQueryData<NotificationsResponse>(["notifications"], (existing) => {

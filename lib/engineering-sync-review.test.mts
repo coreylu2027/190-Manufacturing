@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  buildApprovedPayload, buildSyncReview, SyncReviewError,
+  buildApprovedPayload, buildSyncReview, syncChangeInScope, SyncReviewError,
   type ReviewRequirement, type SyncPayload, type SyncReviewState,
 } from "./engineering-sync-review.ts";
 
@@ -126,4 +126,23 @@ test("a kept part that left every root is re-sent with its Onshape values", () =
   assert.deepEqual([kept.source_assembly_revision, kept.active_in_bom, kept.required_quantity], ["B", true, 2]);
   assert.equal(payload.parts.find((row) => row.part_number === "P-KEEP")!.name, "Onshape name");
   assert.deepEqual(payload.operations.map((operation) => operation.production_key).sort(), [key("P-KEEP"), key("P-STAY")]);
+});
+
+test("shared part edits follow the included requirements across roots", () => {
+  const second = "A-OTHER";
+  const input = state([current(1, "P")], [incoming("P"), incoming("P", {
+    source_root: second, assembly_number: second, production_key: "second",
+  })], { payload: { synced_roots: [ROOT, second], parts: [{ part_number: "P", name: "New" }],
+    attachments: [{ part_number: "P", kind: "step", export_key: "v2", files: [{ original_name: "new.step" }] }] } });
+  const skipped = new Set([`root:${ROOT}`]);
+  const changes = buildSyncReview(input).changes.filter((c) => c.kind === "part" || c.kind === "files");
+  assert.equal(changes.length, 2);
+  assert.ok(changes.every((c) => syncChangeInScope(c, skipped)));
+  const { payload, review } = buildApprovedPayload(input, [...skipped]);
+  assert.equal(payload.parts[0].name, "New");
+  assert.equal(payload.attachments.length, 1);
+  assert.ok(review.changes.filter((c) => c.kind === "part" || c.kind === "files").every((c) => c.applied));
+  skipped.add("add:second");
+  assert.ok(changes.every((c) => !syncChangeInScope(c, skipped)));
+  assert.equal(buildApprovedPayload(input, [...skipped]).payload.parts.length, 0);
 });

@@ -167,6 +167,7 @@ export interface SyncReviewState {
   proposal: SyncProposalSummary & { exclusions: string[]; review: StoredSyncReview | null };
   payload: SyncPayload | null;
   stale: boolean;
+  stateToken?: string;
   assemblies?: ReviewAssembly[];
   parts?: ReviewPart[];
   requirements?: ReviewRequirement[];
@@ -186,6 +187,12 @@ export interface SyncFieldChange {
   notes: string[];
 }
 
+interface CatalogUse {
+  root: string;
+  unlessSkipped?: string;
+  onlyIfSkipped?: string;
+}
+
 export interface SyncChange {
   id: string;
   kind: SyncChangeKind;
@@ -194,6 +201,7 @@ export interface SyncChange {
   title: string;
   context: string;
   summary: string;
+  uses?: CatalogUse[];
   /** Individually skippable field changes (changed requirements and parts). */
   fields: SyncFieldChange[];
   details: string[];
@@ -221,6 +229,7 @@ export interface SyncReview {
   /** Rows whose only differences are links, BOM positions, or revision markers. */
   bookkeeping: number;
   partial: boolean;
+  allowsMembershipOnly: boolean;
 }
 
 /** The review no longer matches the proposal, or the requested decision can't apply to it. */
@@ -565,8 +574,28 @@ function analyze(state: SyncReviewState): Analysis {
   }
 
   const partChanges = new Map<string, SyncChange>();
-  const rootOfPart = new Map<string, string>();
-  for (const row of payload.requirements) if (!rootOfPart.has(text(row.part_number))) rootOfPart.set(text(row.part_number), text(row.source_root));
+  // Catalog rows and files are shared. They apply while any included requirement uses the part.
+  const sources = new Map<string, CatalogUse[]>();
+  const addUse = (part: string, use: CatalogUse) => {
+    const uses = sources.get(part) ?? [];
+    uses.push(use);
+    sources.set(part, uses);
+  };
+  const optional = new Map(plans.filter(({ change }) => change.kind === "added" || change.kind === "restored")
+    .flatMap(({ newKeys, change }) => newKeys.map((key) => [key, change.id] as const)));
+  for (const row of payload.requirements) {
+    addUse(text(row.part_number), { root: text(row.source_root), unlessSkipped: optional.get(text(row.production_key)) });
+  }
+  for (const { change } of plans) {
+    if (change.kind === "removed" && change.root && change.partNumber && change.excludable) {
+      addUse(change.partNumber, { root: change.root, onlyIfSkipped: change.id });
+    }
+  }
+  const catalogScope = (part: string) => {
+    const uses = sources.get(part) ?? [];
+    const roots = new Set(uses.map((use) => use.root));
+    return { root: roots.size === 1 ? uses[0].root : null, uses };
+  };
   for (const row of payload.parts) {
     const partNumber = text(row.part_number);
     const current = partsByNumber.get(partNumber);
@@ -585,7 +614,7 @@ function analyze(state: SyncReviewState): Analysis {
       continue;
     }
     partChanges.set(partNumber, {
-      id: `part:${partNumber}`, kind: "part", root: rootOfPart.get(partNumber) ?? null, partNumber,
+      id: `part:${partNumber}`, kind: "part", ...catalogScope(partNumber), partNumber,
       title: partLabel(partNumber), context: "Applies to every requirement for this part",
       summary: fields.map((field) => `${field.label} ${field.before} → ${field.after}`).join("; "),
       fields, details: [], notes: [], warnings: [], excludable: true, blockedReason: null,
@@ -607,7 +636,7 @@ function analyze(state: SyncReviewState): Analysis {
     const names = group.files.map((file) => text(file.original_name)).filter(Boolean);
     const id = `files:${partNumber}:${group.kind}`;
     fileChanges.set(id, {
-      id, kind: "files", root: rootOfPart.get(partNumber) ?? null, partNumber, title: partLabel(partNumber),
+      id, kind: "files", ...catalogScope(partNumber), partNumber, title: partLabel(partNumber),
       context: kind, summary: previous.length ? `Replaces ${previous.join(", ")}` : `First ${kind.toLowerCase()}`,
       fields: [], details: names.length ? [`New: ${names.join(", ")}`] : [], notes: [], warnings: [], excludable: true, blockedReason: null,
     });
@@ -643,11 +672,9 @@ function analyze(state: SyncReviewState): Analysis {
     };
   });
   const review: SyncReview = {
-    token: "", roots: rootsSummary, changes, warnings: [...payload.warnings], notices, bookkeeping, partial,
+    token: "", roots: rootsSummary, changes, warnings: [...payload.warnings], notices, bookkeeping, partial, allowsMembershipOnly: Boolean(payload.discovery_master),
   };
-  review.token = fingerprint(JSON.stringify([state.proposal.id, state.proposal.status, state.stale, rootsSummary,
-    changes.map((change) => [change.id, change.summary, change.details, change.excludable,
-      change.fields.map((field) => [field.id, field.before, field.after])])]));
+  review.token = state.stateToken ?? fingerprint(JSON.stringify([state.proposal.id, state.proposal.status, state.stale, review]));
   return { review, plans, partChanges, onshapeRequirementValue, onshapePartValue, partsByNumber, keepBlocked };
 }
 
@@ -655,7 +682,14 @@ export function buildSyncReview(state: SyncReviewState): SyncReview {
   return analyze(state).review;
 }
 
-/** Every exclusion ID the review offers, with whether it may be excluded. */
+/** Whether a change still has a requirement or root to apply to. */
+export function syncChangeInScope(change: SyncChange, exclusions: ReadonlySet<string>) {
+  if (change.uses) return change.uses.some(({ root, unlessSkipped, onlyIfSkipped }) =>
+    !exclusions.has(`root:${root}`) && !(unlessSkipped && exclusions.has(unlessSkipped))
+    && (!onlyIfSkipped || exclusions.has(onlyIfSkipped)));
+  return !change.root || !exclusions.has(`root:${change.root}`);
+}
+
 export function syncExclusionIds(review: SyncReview) {
   const ids = new Map<string, boolean>();
   for (const root of review.roots) ids.set(`root:${root.root}`, true);
@@ -806,7 +840,7 @@ export function buildApprovedPayload(state: SyncReviewState, exclusions: readonl
   };
   // Part details and files are sent only with a requirement for that part, so they don't apply when every one is skipped.
   const sent = (change: SyncChange) => (change.kind !== "part" && change.kind !== "files") || partNumbers.has(text(change.partNumber));
-  const applied = (change: SyncChange) => !excluded.has(change.id) && !(change.root && excludedRoots.has(change.root)) && sent(change);
+  const applied = (change: SyncChange) => !excluded.has(change.id) && syncChangeInScope(change, excluded) && sent(change);
   const review: StoredSyncReview = {
     token: analysis.review.token,
     roots: analysis.review.roots.map((root) => ({ root: root.root, name: root.name, before: root.before, after: root.after, applied: !excludedRoots.has(root.root) })),

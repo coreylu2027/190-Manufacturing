@@ -51,16 +51,18 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
       return NextResponse.json({ error: error instanceof Error ? error.message : "Unable to check shop names" }, { status: 502 });
     }
   }
-  const { error } = await admin.from("profiles").upsert({
-    id,
+  const grant = {
     email,
-    display_name: displayName,
     approved: parsed.data.approved,
     role: parsed.data.role,
     approved_by: parsed.data.approved ? currentUser.id : null,
     approved_at: parsed.data.approved ? new Date().toISOString() : null,
     updated_at: new Date().toISOString(),
-  }, { onConflict: "id" });
+  };
+  // A concurrent account rename owns display_name. A role change must preserve it.
+  const { error } = profile
+    ? await admin.from("profiles").update(grant).eq("id", id)
+    : await admin.from("profiles").insert({ id, display_name: displayName, ...grant });
 
   if (error) return NextResponse.json({ error: error.message }, { status: 502 });
   return NextResponse.json({ user: { id, ...parsed.data } });

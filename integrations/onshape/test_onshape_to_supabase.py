@@ -1914,6 +1914,22 @@ class SupabaseSyncTests(unittest.TestCase):
             MODULE.SupabaseClient("https://project.supabase.test", "fixture-jwt")
         self.assertEqual(session.headers["Authorization"], "Bearer fixture-jwt")
 
+    def test_finish_run_accepts_empty_postgrest_response(self):
+        session = Mock(headers={})
+        session.post.return_value.status_code = 204
+        with patch.object(MODULE.requests, "Session", return_value=session):
+            client = MODULE.SupabaseClient("https://project.supabase.test", "sb_secret_fixture")
+        self.assertIsNone(client.finish_run("run", "success", {}))
+        session.post.return_value.json.assert_not_called()
+
+    def test_incomplete_export_plan_leaves_cad_pending(self):
+        client = Mock()
+        client.rpc.return_value = {"status": "partial"}
+        client.attachment_state.return_value = []
+        with patch.object(MODULE.SupabaseClient, "from_env", return_value=client):
+            MODULE.sync_to_supabase([], [], ["STEP unavailable"], 0, {}, True, cad_plan_complete=False)
+        self.assertFalse(client.rpc.call_args.kwargs["p_payload"]["cad_synced"])
+
     def test_private_storage_uses_content_address_and_verifies_duplicate_bytes(self):
         session = Mock(headers={})
         session.post.return_value = FakeResponse({"error": "Duplicate"}, 409)
@@ -2017,6 +2033,10 @@ class SupabaseSyncTests(unittest.TestCase):
         with patch.object(MODULE.SupabaseClient, "from_env", return_value=client):
             self.assertEqual(MODULE.stale_root_revisions([released]), (set(), False))
             self.assertTrue(MODULE.stale_root_revisions([released], sync_cad_files=True)[0])
+            self.assertEqual(MODULE.stale_root_revisions([released], "Main"),
+                             ({MODULE.normalized_part_number(released.part_number)}, True))
+            client.root_state.return_value[0]["Discovery Master"] = "Main"
+            self.assertEqual(MODULE.stale_root_revisions([released], "Main"), (set(), False))
             client.root_state.return_value[0]["CAD Synced"] = True
             self.assertEqual(MODULE.stale_root_revisions([released], sync_cad_files=True), (set(), False))
             client.root_state.return_value[0]["Sync Schema Version"] = "old"

@@ -59,7 +59,7 @@ const reviewState = async (id: string) =>
   (await sql<{ result: SyncReviewState }>("select public.manufacturing_engineering_sync_review_state($1) result", [id]))[0].result;
 const decide = async (id: string, decision: "approve" | "deny", body: SyncPayload | null, exclusions: string[] = [], actor = ADMIN) =>
   (await sql<{ result: Record<string, unknown> }>("select public.manufacturing_decide_engineering_sync($1,$2,$3,$4::jsonb,$5::jsonb,$6::jsonb,$7) result",
-    [id, actor, decision, body ? JSON.stringify(body) : null, JSON.stringify(exclusions), JSON.stringify({ test: true }), "Checked with CAD"]))[0].result;
+    [id, actor, decision, body ? JSON.stringify(body) : null, JSON.stringify(exclusions), JSON.stringify({ test: true, token: (await reviewState(id)).stateToken }), "Checked with CAD"]))[0].result;
 const requirement = async (part: string, rev = "A") => (await sql<Record<string, unknown>>(`select r.* from manufacturing.requirements r
   join manufacturing.parts p on p.id=r.part_id where p.part_number=$1 and r.required_part_revision=$2`, [part, rev]))[0];
 const run = async (id: string) => (await sql<{ status: string }>("select status from manufacturing.engineering_sync_runs where id=$1", [id]))[0].status;
@@ -99,6 +99,14 @@ test("staging stores the payload, alerts admins, and changes nothing else", asyn
   // Shop writes while a proposal waits are not sync obsoletion candidates.
   await sql("update manufacturing.requirements set production_notes='Waiting on CAD' where id=(select min(id) from manufacturing.requirements)");
   assert.equal((await sql<{ count: number }>("select count(*)::int count from manufacturing.obsoletion_sync_candidates"))[0].count, 0);
+  // A claim arriving after the application reads the review must block the database commit.
+  const prior = await reviewState(id);
+  await sql("update manufacturing.operations set claimed_quantity=coalesce(claimed_quantity,0)+1 where requirement_id=$1", [(await requirement("P-GONE")).id]);
+  const refreshed = await reviewState(id);
+  assert.notEqual(refreshed.stateToken, prior.stateToken);
+  await assert.rejects(sql("select public.manufacturing_decide_engineering_sync($1,$2,'approve',$3,'[]',$4,'')",
+    [id, ADMIN, NEXT, { token: prior.stateToken }]), /Shop data changed/);
+  assert.equal(await proposalStatus(id), "pending");
   // Denying commits nothing.
   const engineering = "select production_key, required_quantity, active_in_bom, obsolete, source_assembly_revision from manufacturing.requirements order by id";
   const beforeDenial = await sql(engineering);

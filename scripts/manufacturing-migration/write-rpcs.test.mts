@@ -2,6 +2,7 @@
 // RPCs directly on the complete current schema. Each check is a PL/pgSQL block
 // that raises when an expectation fails.
 import test, { after } from "node:test";
+import assert from "node:assert/strict";
 import { createSchemaDatabase } from "./pglite-fixture.mts";
 
 const { db } = await createSchemaDatabase();
@@ -570,4 +571,35 @@ test("read and file RPCs are server-only, allowlisted, and bounded", async () =>
     end;
     $test$;
   `);
+});
+
+test("shop name and assignments change atomically, reject collisions, and replay once", async () => {
+  const actor = "00000000-0000-4000-8000-000000000198";
+  const replayId = crypto.randomUUID();
+  const rename = (id: string, token: string, name: string) =>
+    db.query("select public.manufacturing_rename_shop_account($1,$2,'rename',$3,$4,null,$5)", [
+      id, actor, token, JSON.stringify([{ entity: "finishing", id: -190, patch: { machinist: name } }]),
+      JSON.stringify({ oldName: "Test Machinist", newName: name }),
+    ]);
+  const state = await db.query<{token: string}>("select public.manufacturing_write_state()->>'token' as token");
+  const token = state.rows[0].token;
+  await assert.rejects(rename(crypto.randomUUID(), token, "test admin"), /already uses/);
+  await assert.rejects(rename(crypto.randomUUID(), "stale", "New M."), /Manufacturing state changed/);
+  const current = () => db.query<{display_name: string}>("select display_name from public.profiles where id=$1", [actor]);
+  assert.equal((await current()).rows[0].display_name, "Test Machinist");
+  await rename(replayId, token, "New M.");
+  await rename(replayId, token, "New M.");
+  assert.equal((await current()).rows[0].display_name, "New M.");
+  assert.equal((await db.query<{machinist: string}>("select machinist from manufacturing.finishing where id=-190")).rows[0].machinist, "New M.");
+});
+
+test("a pending duplicate can rename without claiming the approved account's assignments", async () => {
+  const pending = "00000000-0000-4000-8000-000000000199";
+  const change = (oldName: string, newName: string) => db.query(
+    "select public.manufacturing_rename_pending_account($1,$2,$3)", [pending, oldName, newName]);
+  await assert.rejects(change("Pending User", "Pat P."), /approval required/);
+  await db.query("update public.profiles set display_name='test admin' where id=$1", [pending]);
+  await assert.rejects(change("test admin", "New M."), /already uses/);
+  await change("test admin", "Pat P.");
+  assert.equal((await db.query<{display_name: string}>("select display_name from public.profiles where id=$1", [pending])).rows[0].display_name, "Pat P.");
 });

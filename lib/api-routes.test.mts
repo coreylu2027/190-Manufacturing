@@ -106,6 +106,14 @@ type Profile = { id: string; display_name: string; approved: boolean };
 function profileClient(profiles: Profile[], options: { failUpdates?: boolean } = {}) {
   const writes: Array<{ kind: string; values: Record<string, unknown> }> = [];
   const client = {
+    rpc: async (name: string, args: Record<string, string>) => {
+      if (name === "manufacturing_shop_name_owner") {
+        const owner = profiles.find((p) => p.id !== args.p_except && p.display_name.trim().toLowerCase() === args.p_name.trim().toLowerCase());
+        return { data: owner?.id ?? null, error: null };
+      }
+      writes.push({ kind: name, values: { id: args.p_actor, display_name: args.p_new } });
+      return { error: null };
+    },
     from: () => ({
       select: () => Object.assign(Promise.resolve({ data: profiles, error: null }), {
         eq: (_column: string, id: string) => ({
@@ -175,7 +183,7 @@ test("renaming refuses taken names, moves work for approved accounts, and lets a
   const api = route("../app/api/account/route.ts", {
     "@/lib/api-route": apiRoute(async () => user),
     "@/lib/auth": { getAppUser: async () => user, findShopNameOwner: auth.findShopNameOwner },
-    "@/lib/manufacturing": { renameMachinistAllocations: async (...args: unknown[]) => { renames.push(args); } },
+    "@/lib/manufacturing": { renameMachinistAllocations: async (...args: unknown[]) => { if (failUpdates) throw new Error("profile update failed"); renames.push(args); } },
     "@/lib/profile-name": profileName,
     "@/lib/supabase/admin": { createAdminClient: () => (failUpdates ? failing : ok).client },
     "@/lib/supabase/server": { createClient: async () => ({ auth: { updateUser: async () => ({ error: null }) } }) },
@@ -245,7 +253,8 @@ test("approval keeps the profile shop name and refuses a duplicate of any accoun
   assert.match(String(duplicate.body.error), /Pending page/);
   assert.equal(writes.length, 0);
   assert.equal((await approve("pat")).status, 200);
-  assert.equal(writes[0].values.display_name, "Pat P.");
+  assert.equal(writes[0].values.display_name, undefined);
+  assert.equal(writes[0].values.approved, true);
 });
 
 test("QC routes forward the adapter's post-QC readiness instead of guessing from status", async () => {

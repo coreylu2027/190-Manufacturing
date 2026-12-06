@@ -27,6 +27,7 @@ const allocations=await query('select * from manufacturing.operation_allocations
 await install('supabase/production/20260906_onshape_engineering_sync.sql');
 await install('supabase/migrations/20260906143937_preserve_cam_operations.sql');
 await install('supabase/production/20260910_preserve_unchanged_part_revisions.sql');
+await install('supabase/migrations/202611230001_engineering_sync_identity.sql');
 assert.deepEqual(await query('select * from manufacturing.operations order by id'),before);
 const key='A-IMPORTED|B|A-IMPORTED|P-IMPORTED|default|v2';
 const payload={
@@ -61,6 +62,21 @@ const state=(await query('select public.manufacturing_engineering_sync_state() r
 assert.equal(state[0]['Latest Released Revision'],'B');
 assert.equal(state[0]['Sync Schema Version'],'supabase-engineering-v2');
 assert.equal(state[0]['CAD Synced'],false);
+
+// A legacy row without its own revision refers to the pre-sync catalog revision.
+await db.exec("begin");
+await db.exec("update manufacturing.requirements set required_part_revision=null, production_key='imported-old';");
+const next=structuredClone(payload);
+next.parts[0].revision='C';
+next.requirements[0].required_part_revision='C';
+next.requirements[0].production_key=key.replace('|B|','|C|');
+next.operations[0].production_key=next.requirements[0].production_key;
+next.operations[0].operation_key=next.operations[0].production_key+'|OP1';
+assert.equal((await apply(next)).status,'success');
+const active=await query('select id from manufacturing.requirements where active_in_bom');
+assert.equal(active.length,1);
+assert.notEqual(active[0].id,before[0].requirement_id);
+await db.exec('rollback');
 
 // A key collision pointing at different shop work must roll the whole sync back.
 await db.exec("update manufacturing.operations set work_type='CAM' where id=(select max(id) from manufacturing.operations)");

@@ -386,7 +386,10 @@ export function createSupabaseWriteAdapter(config: AdapterConfig, { shareIdentit
       return transactEach(actor, `finishing_${action}`, ids, (plan, state, id) => fabricationAction(plan, state, id, action, actor));
     },
     renameMachinistAllocations(userId: string, oldName: string, newName: string) {
-      return transact({ id: userId, name: newName }, "rename", plan => plan.renameMachinistAllocations(userId, oldName, newName));
+      return transact({ id: userId, name: newName }, "rename", plan => {
+        plan.renameMachinistAllocations(userId, oldName, newName);
+        return { oldName, newName };
+      }, null, "manufacturing_rename_shop_account");
     },
     recordQualityReview(
       requirementId: number,

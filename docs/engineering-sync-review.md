@@ -49,6 +49,8 @@ Uncheck a root, a change, or a single field before approving.
 | Part field | The current value |
 | Files | The current files |
 
+Part details and files are shared across roots. They apply if any included requirement uses the part. Uncheck the part fields or files themselves to skip them across all roots. In Main-discovery mode you can skip every root and approve membership alone.
+
 Skipped items are re-sent with the values Onshape last delivered, so shop
 corrections neither retire nor move. Except for a skipped root, the root's
 revision marker still advances, so skipped changes aren't proposed again until
@@ -83,7 +85,9 @@ their removal can't be skipped.
    the engineering-sync API, routing initialization, obsoletion, admin
    overrides, and notifications migrations. It adds run states, the proposals
    table, and four RPCs; it changes no existing rows.
-2. Deploy the app.
+2. Apply `202611230001_engineering_sync_identity.sql` and
+   `202611230002_review_and_shop_names.sql` in order before deploying the app.
+   Open reviews refresh on the next decision if their token predates these migrations.
 3. Add the repository secrets and variable below.
 4. Merge to `main`: manual runs only commit from the default branch.
 5. In `Team-190/.github`, disable or delete `onshape_supabase_poot_horse.yml`,

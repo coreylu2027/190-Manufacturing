@@ -1648,7 +1648,7 @@ class SupabaseClient:
             f"{self.base_url}/rest/v1/rpc/{name}", json=params, timeout=120
         )
         response.raise_for_status()
-        return response.json()
+        return None if response.status_code == 204 else response.json()
 
     def begin_run(self) -> str:
         run_id = str(uuid.uuid4())
@@ -1777,7 +1777,7 @@ def sync_to_supabase(parts, requirements, warnings, source_rows, exports_by_part
                      sync_cad_files, operations=None, assembly_records=None,
                      synced_roots=None, discovery_master="", discovered_roots=None,
                      discovery_complete=True, run_id=None, stage_for_review=False,
-                     review_details=None):
+                     review_details=None, cad_plan_complete=True):
     client = SupabaseClient.from_env()
     run_id = run_id or client.begin_run()
     try:
@@ -1803,7 +1803,7 @@ def sync_to_supabase(parts, requirements, warnings, source_rows, exports_by_part
             "discovered_roots": sorted(discovered_roots or synced_roots or []),
             "discovery_master": discovery_master, "discovery_complete": discovery_complete,
             # Retry incomplete exports on the next run without falsely marking CAD current.
-            "cad_synced": sync_cad_files and len(warnings) == initial_warnings,
+            "cad_synced": sync_cad_files and cad_plan_complete and len(warnings) == initial_warnings,
             "warnings": sorted(set(warnings)), "source_rows": source_rows,
             "file_groups_cached": cached,
         }
@@ -1854,6 +1854,7 @@ def stale_root_revisions(
             != revision
             or str(current.get("Sync Schema Version") or "").strip()
             != SYNC_SCHEMA_VERSION
+            or (discovery_master and current.get("Discovery Master") != discovery_master)
             or (sync_cad_files and not current.get("CAD Synced"))
         ):
             stale.add(root_number)
@@ -2084,6 +2085,7 @@ def run_sync(
     requirements: list[dict] = []
     warning_items: list[str] = []
     export_groups: list[dict[str, list[FileExport]]] = []
+    cad_plan_complete = True
     seen_roots: set[str] = set()
     discovery_master_url = ""
     master_workspace_items: list[dict] = []
@@ -2293,6 +2295,8 @@ def run_sync(
         part_groups.append(root_parts)
         requirements.extend(root_requirements)
         export_groups.append(root_exports)
+        if drawing_warnings or export_warnings:
+            cad_plan_complete = False
         warning_items.extend(
             document_warnings
             + root_warnings
@@ -2436,6 +2440,7 @@ def run_sync(
         source_rows=sum(len(root["items"]) for root in root_results),
         exports_by_part=exports_by_part,
         sync_cad_files=sync_cad_files,
+        cad_plan_complete=cad_plan_complete,
         operations=operations,
         assembly_records=assembly_records,
         synced_roots=seen_roots,

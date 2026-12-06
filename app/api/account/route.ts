@@ -33,17 +33,15 @@ export async function PATCH(request: Request) {
 
     if (user.approved) {
       await renameMachinistAllocations(user.id, user.name, displayName);
-    } else if (!(await findShopNameOwner(admin, user.name, user.id))) {
-      // An unapproved account may only rename away from a name another account holds, which blocks
-      // its approval. That account keeps the name, so no work recorded under it loses its owner.
-      return NextResponse.json({ error: "Account approval required", code: "APPROVAL_REQUIRED" }, { status: 403 });
+    } else {
+      if (!(await findShopNameOwner(admin, user.name, user.id))) {
+        return NextResponse.json({ error: "Account approval required", code: "APPROVAL_REQUIRED" }, { status: 403 });
+      }
+      const { error } = await admin.rpc("manufacturing_rename_pending_account", {
+        p_actor: user.id, p_old: user.name, p_new: displayName,
+      });
+      if (error) return NextResponse.json({ error: error.message }, { status: error.code === "PT409" ? 409 : 502 });
     }
-
-    const { error: profileError } = await admin
-      .from("profiles")
-      .update({ display_name: displayName, updated_at: new Date().toISOString() })
-      .eq("id", user.id);
-    if (profileError) return NextResponse.json({ error: profileError.message }, { status: 502 });
 
     // The profile is the record of the name; the Auth copy is informational, so a failure here is not fatal.
     const { error: authError } = await supabase.auth.updateUser({ data: { full_name: displayName } });

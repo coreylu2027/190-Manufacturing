@@ -10,6 +10,7 @@ await install('supabase/production/20260905_manufacturing_attachments.sql');
 await install('supabase/production/20260906_onshape_engineering_sync.sql');
 await install('supabase/migrations/20260906143937_preserve_cam_operations.sql');
 await install('supabase/production/20260910_preserve_unchanged_part_revisions.sql');
+await install('supabase/migrations/202611230001_engineering_sync_identity.sql');
 await install('supabase/migrations/20260926000000_cots_parts.sql');
 // Reapplying the patch is a no-op.
 await install('supabase/migrations/20260926000000_cots_parts.sql');
@@ -232,6 +233,9 @@ assert.equal((await apply(withFiles)).status,'success');
 const attachmentIds=(await snapshot()).attachments.map(a=>a.id);
 assert.equal((await apply(withFiles)).status,'success');
 assert.deepEqual((await snapshot()).attachments.map(a=>a.id),attachmentIds);
+withFiles.attachments[0].files=[file('b')];
+assert.equal((await apply(withFiles)).status,'success');
+assert.equal((await snapshot()).attachments[0].source_url,file('b').source_url);
 withFiles.attachments[0]={part_number:'P-ONE',kind:'step',export_key:'c'.repeat(64),files:[file('c')]};
 assert.equal((await apply(withFiles)).status,'success');
 assert.equal((await snapshot()).attachments.length,1);
@@ -271,7 +275,7 @@ assert.equal(Number(cotsRequirement.required_quantity),6);
 assert.equal((await sql('select count(*)::int n from manufacturing.operations where requirement_id=$1',[cotsRequirement.id]))[0].n,0);
 // Omitting the flag keeps it; a new part without it defaults to made.
 const withoutFlag=structuredClone(cots);
-withoutFlag.parts=withoutFlag.parts.map(({cots:_,...part})=>part);
+for (const part of withoutFlag.parts) delete part.cots;
 withoutFlag.parts.push({part_number:'P-NEW',name:'New',revision:'A',active:true});
 assert.equal((await apply(withoutFlag)).status,'success');
 partRows=await sql("select part_number,cots from manufacturing.parts order by id");
