@@ -61,7 +61,8 @@ function installedFingerprint() {
 /** Starts the stack if needed and installs whatever part of the schema it lacks, in the order the production runbook gives. */
 export function ensureStack() {
   const files = ["staging/20260905_baserow_snapshot", ...SCHEMA_ORDER].map((file) => ({
-    file, sql: readFileSync(new URL(`../../supabase/${file}.sql`, import.meta.url), "utf8"),
+    // Git may check files out with either line ending; the fingerprint must not depend on it.
+    file, sql: readFileSync(new URL(`../../supabase/${file}.sql`, import.meta.url), "utf8").replaceAll("\r\n", "\n"),
   }));
   const fingerprint = (length: number) =>
     `e2e:${createHash("sha256").update(files.slice(0, length).map(({ file, sql }) => `${file}\n${sql}`).join("\n")).digest("hex")}`;
