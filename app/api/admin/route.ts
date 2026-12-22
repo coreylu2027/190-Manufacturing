@@ -60,7 +60,7 @@ export async function GET() {
       users.map((user) => ({ id: user.id, display_name: user.name })),
     );
 
-    return NextResponse.json({ users, qualityControl } satisfies AdminResponse);
+    return NextResponse.json({ users, qualityControl, robots: manufacturingData.snapshot.robots } satisfies AdminResponse);
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "Unable to load administration data" }, { status: 502 });
   }

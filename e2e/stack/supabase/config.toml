@@ -1,0 +1,55 @@
+# Local-only Supabase stack for the Playwright suite (see e2e/README.md).
+# It has its own project id and ports, so it never touches a linked project or
+# another local stack. e2e/support/stack.mts installs the schema in SCHEMA_ORDER;
+# there is deliberately no migrations directory here.
+project_id = "frc190-e2e"
+
+[api]
+enabled = true
+port = 55321
+schemas = ["public", "graphql_public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[db]
+port = 55322
+shadow_port = 55320
+major_version = 17
+
+[db.seed]
+enabled = false
+
+[realtime]
+enabled = true
+
+[studio]
+enabled = false
+
+[local_smtp]
+enabled = true
+port = 55324
+
+[storage]
+enabled = true
+file_size_limit = "50MiB"
+
+[auth]
+enabled = true
+site_url = "http://localhost:3190"
+additional_redirect_urls = ["http://localhost:3190/**"]
+enable_signup = true
+
+[auth.rate_limit]
+sign_in_sign_ups = 1000
+token_refresh = 1000
+
+[auth.email]
+enable_signup = true
+enable_confirmations = false
+max_frequency = "1s"
+
+[edge_runtime]
+enabled = false
+
+[analytics]
+enabled = false

@@ -109,7 +109,7 @@ API come from `supabase/production`, and migrations patch the sync API.
    `20260910031802_assembly_glb_previews.sql` through
    `20260929120000_engineering_sync_review.sql`, then
    `20261018000000_lock_down_public_tables.sql`, `202611230001_engineering_sync_identity.sql`,
-   and `202611230002_review_and_shop_names.sql`, skipping
+   `202611230002_review_and_shop_names.sql`, and `202612210001_robot_visibility.sql`, skipping
    `20260916162511_printer_locations.sql` (step 4) and
    `20260926000000_cots_parts.sql` (step 6).
 8. Generate and verify the current STEP previews:

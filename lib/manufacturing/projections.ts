@@ -28,7 +28,7 @@ function sourceDocumentName(requirement: NormalizedRow | undefined): string | nu
  * roller, say) report the subassembly's document instead. So the root's
  * document is the most common one among its direct parts, preferring active ones.
  */
-function syncedFromDocuments(requirementRows: NormalizedRow[], assemblies: Map<number, NormalizedRow>) {
+export function syncedFromDocuments(requirementRows: NormalizedRow[], assemblies: Map<number, NormalizedRow>) {
   const tallies = [new Map<string, Map<string, number>>(), new Map<string, Map<string, number>>()];
   for (const requirement of requirementRows) {
     const root = textValue(requirement.source_root);

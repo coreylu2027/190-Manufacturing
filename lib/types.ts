@@ -256,7 +256,22 @@ export interface QualityControlItem extends QualityLocationFields {
   reviewedBy: string | null;
 }
 
+/** One robot's parts, for the administrator's show/hide switches. */
+export interface RobotSummary {
+  code: string;
+  name: string;
+  hidden: boolean;
+  changedBy: string | null;
+  changedAt: string | null;
+  /** Current requirements, and how many of them have work in progress. */
+  parts: number;
+  inProgress: number;
+  assemblies: Array<{ number: string; name: string | null; document: string | null; parts: number }>;
+}
+
 export interface AdminResponse {
   users: AdminUserSummary[];
   qualityControl: QualityControlItem[];
+  /** Every robot, including hidden ones. */
+  robots: RobotSummary[];
 }

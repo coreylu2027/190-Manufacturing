@@ -40,7 +40,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ProductionRequirementNotes } from "@/components/production-requirement-notes";
 import { EngineeringOverrides } from "@/components/engineering-override-editor";
 import { StorageLocationEditor, StorageLocationSelect } from "@/components/storage-location-editor";
-import { BASE_ROW_SELECTION, DEFAULT_COL_DEF, isUserSelectionSource, partNumberColumn, SELECTION_COLUMN_DEF, syncGridSelection, workspaceGridTheme } from "@/components/workspace-grid";
+import { BASE_ROW_SELECTION, DEFAULT_COL_DEF, isUserSelectionSource, partNumberColumn, rowsSelectedAtEvent, SELECTION_COLUMN_DEF, syncGridSelection, workspaceGridTheme } from "@/components/workspace-grid";
 import { EmptyState, PartModelPreview, StatTiles, StatusBadge, StatusCell } from "@/components/workspace-ui";
 import { formatShortDateTime } from "@/lib/date-format";
 import { onRobotAllowed } from "@/lib/obsoletion";
@@ -287,8 +287,8 @@ export function FabricationDashboard({
               <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input value={search} onChange={(event) => setSearch(event.target.value)} className="h-9 bg-card pl-9" placeholder="Search part, assembly, color…" />
             </div>
-            <Select value={color} onValueChange={(value) => setColor(value ?? "all")}>
-              <SelectTrigger className="h-9 w-full bg-card xl:w-52"><Paintbrush className="text-muted-foreground" /><SelectValue placeholder="All finishes" /></SelectTrigger>
+            <Select items={{ all: "All finishes" }} value={color} onValueChange={(value) => setColor(value ?? "all")}>
+              <SelectTrigger className="h-9 w-full bg-card xl:w-52"><Paintbrush className="text-muted-foreground" /><SelectValue /></SelectTrigger>
               <SelectContent><SelectItem value="all">All finishes</SelectItem>{colors.map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}</SelectContent>
             </Select>
             </div>
@@ -325,9 +325,9 @@ export function FabricationDashboard({
                 selectionColumnDef={SELECTION_COLUMN_DEF}
                 onGridReady={syncSelection}
                 onRowDataUpdated={syncSelection}
-                onSelectionChanged={({ api, source }) => {
-                  if (!isUserSelectionSource(source)) return;
-                  setBulkIds((ids) => mergeVisibleSelection(ids, filtered.map((job) => job.id), api.getSelectedRows().map((job) => job.id)));
+                onSelectionChanged={(event) => {
+                  if (!isUserSelectionSource(event.source)) return;
+                  setBulkIds((ids) => mergeVisibleSelection(ids, filtered.map((job) => job.id), rowsSelectedAtEvent(event).map((job) => job.id)));
                 }}
                 theme={gridTheme}
                 rowData={filtered}

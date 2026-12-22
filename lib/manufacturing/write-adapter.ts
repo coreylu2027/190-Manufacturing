@@ -1,7 +1,10 @@
+import { createHash } from "node:crypto";
+
 import { createWritePlan } from "./write-plan.ts";
 import { deduplicateOperations, isFinishingComplete, isPostQcOperation, normalizeOperationStatus } from "../manufacturing-workflow.ts";
 import { createSupabaseManufacturingAdapter, postgrestRpc, type AdapterConfig } from "./supabase-adapter.ts";
 import type { NormalizedRow } from "./model.ts";
+import type { RobotSettings } from "./robots.ts";
 import type { FabricationAction, OperationPatch, OperationQuantityAction, OperationStatus, QualityResult } from "../types.ts";
 import { ROBOT_LOCATION, isStorageLocation, isPrintingOperation, type StorageLocation } from "../storage-locations.ts";
 import { robotPlacementAllowed } from "../obsoletion.ts";
@@ -19,6 +22,29 @@ import { settleSequentially } from "../bulk-selection.ts";
 import { ManufacturingWriteError } from "./errors.ts";
 
 export { ManufacturingWriteError };
+
+/**
+ * The snapshot token covers the whole shop, so a commit also fails when somebody changed an
+ * unrelated part after this action read the state. Nothing was committed.
+ */
+class StaleSnapshotError extends ManufacturingWriteError {}
+/** Each round of simultaneous writes may commit only one, so the last of N people can need N - 1 retries. */
+const STALE_SNAPSHOT_RETRIES = 24;
+const STALE_RETRY_DELAY_MS = 60;
+
+/**
+ * Runs a read-plan-commit attempt again from fresh state when only the snapshot was stale. Each
+ * attempt repeats every workflow check, so a real conflict over the same part still fails.
+ */
+async function withFreshSnapshot<T>(attempt: () => Promise<T>): Promise<T> {
+  for (let retry = 0; ; retry += 1) {
+    try { return await attempt(); }
+    catch (error) {
+      if (!(error instanceof StaleSnapshotError) || retry === STALE_SNAPSHOT_RETRIES) throw error;
+      await new Promise((resolve) => setTimeout(resolve, Math.random() * STALE_RETRY_DELAY_MS * Math.min(retry + 1, 5)));
+    }
+  }
+}
 
 const STALE_OVERRIDE_MESSAGE = "Onshape data or another adjustment changed. Review the latest values and try again.";
 const STALE_SYNC_REVIEW_MESSAGE = "The proposed changes or the shop's data changed while you were reviewing. Review the latest changes and try again.";
@@ -54,8 +80,9 @@ export function createSupabaseWriteAdapter(config: AdapterConfig, { shareIdentit
     if (!response.ok) {
       const error = await response.json().catch(() => ({})) as { code?: string; message?: string };
       if (error.code === "40001" || error.code === "PT409" || response.status === 409) {
-        throw new ManufacturingWriteError(
-          error.message && error.message !== "Manufacturing state changed"
+        const staleSnapshot = error.message === "Manufacturing state changed";
+        throw new (staleSnapshot ? StaleSnapshotError : ManufacturingWriteError)(
+          error.message && !staleSnapshot
             ? error.message
             : "Manufacturing changed while you were editing. Refresh and try again.",
           409,
@@ -83,12 +110,14 @@ export function createSupabaseWriteAdapter(config: AdapterConfig, { shareIdentit
     commitRpc = "manufacturing_commit_with_qc_quantities",
   ) {
     assertActor(actor);
-    const state = await writeState();
-    const plan = createWritePlan(state.rows);
-    let result: T;
-    try { result = build(plan, state); }
-    catch (error) { throw asConflict(error); }
-    return commit(actor, action, state, plan, result, typeof qc === "function" ? qc(result) : qc, commitRpc);
+    return withFreshSnapshot(async () => {
+      const state = await writeState();
+      const plan = createWritePlan(state.rows);
+      let result: T;
+      try { result = build(plan, state); }
+      catch (error) { throw asConflict(error); }
+      return commit(actor, action, state, plan, result, typeof qc === "function" ? qc(result) : qc, commitRpc);
+    });
   }
   /**
    * Applies one action to many targets in a single compare-and-swap transaction.
@@ -96,16 +125,23 @@ export function createSupabaseWriteAdapter(config: AdapterConfig, { shareIdentit
    */
   async function transactEach<Item, T>(actor: Actor, action: string, items: readonly Item[], build: (plan: Plan, state: WriteState, item: Item) => T) {
     assertActor(actor);
-    const state = await writeState();
-    const plan = createWritePlan(state.rows);
-    const results = items.map((item): PromiseSettledResult<T> => {
-      try { return { status: "fulfilled", value: plan.attempt(() => build(plan, state, item)) }; }
-      catch (error) { return { status: "rejected", reason: asConflict(error) }; }
-    });
-    const values = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
-    if (values.length === 0) return results;
-    try { await commit(actor, action, state, plan, values, null); }
-    catch (reason) { return results.map((result): PromiseSettledResult<T> => result.status === "fulfilled" ? { status: "rejected", reason } : result); }
+    let results: PromiseSettledResult<T>[] = [];
+    try {
+      await withFreshSnapshot(async () => {
+        const state = await writeState();
+        const plan = createWritePlan(state.rows);
+        results = items.map((item): PromiseSettledResult<T> => {
+          try { return { status: "fulfilled", value: plan.attempt(() => build(plan, state, item)) }; }
+          catch (error) { return { status: "rejected", reason: asConflict(error) }; }
+        });
+        const values = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
+        if (values.length > 0) await commit(actor, action, state, plan, values, null);
+      });
+    } catch (reason) {
+      // The state was never read, so no target has an outcome of its own.
+      if (results.length === 0) throw reason;
+      return results.map((result): PromiseSettledResult<T> => result.status === "fulfilled" ? { status: "rejected", reason } : result);
+    }
     return results;
   }
   async function writeState() {
@@ -230,6 +266,22 @@ export function createSupabaseWriteAdapter(config: AdapterConfig, { shareIdentit
     try { assertEffectivePassedReview(state, requirementId); return true; }
     catch (error) { if (error instanceof ManufacturingWriteError) return false; throw error; }
   }
+  /**
+   * Identifies everything a Force QC preview describes. The snapshot token would also change
+   * with every claim elsewhere in the shop while the administrator reads the preview.
+   */
+  function forceQualityToken(state: WriteState, requirementId: number) {
+    const operations = state.rows.operations.filter((row) => row.requirement_id === requirementId);
+    const operationIds = new Set(operations.map((row) => row.id));
+    const reviews = state.reviews.filter((review) => review.production_requirement_id === requirementId
+      || review.operation_id !== null && operationIds.has(review.operation_id));
+    const reviewIds = new Set(reviews.map((review) => review.id));
+    return createHash("sha256").update(JSON.stringify([
+      requirement(state, requirementId), operations,
+      state.rows.finishing.filter((row) => row.requirement_id === requirementId),
+      reviews, state.retractions.filter((item) => reviewIds.has(item.review_id)),
+    ])).digest("hex");
+  }
   function assertForceEligible(state: WriteState, requirementId: number) {
     assertWorkAllowed(state, requirementId);
     if (hasCurrentPass(state, requirementId)) throw new ManufacturingWriteError("This requirement already has a current QC pass", 409);
@@ -275,11 +327,11 @@ export function createSupabaseWriteAdapter(config: AdapterConfig, { shareIdentit
     async previewForceQuality(requirementId: number) {
       const state = await rpc<WriteState>("manufacturing_write_state");
       assertForceEligible(state, requirementId);
-      try { return { ...createWritePlan(state.rows).previewForceQuality(requirementId), token: state.token }; }
+      try { return { ...createWritePlan(state.rows).previewForceQuality(requirementId), token: forceQualityToken(state, requirementId) }; }
       catch (error) { throw asConflict(error); }
     },
     /**
-     * With a preview token, commits only if nothing changed since that preview. Bulk Force QC
+     * With a preview token, commits only if the part has not changed since that preview. Bulk Force QC
      * passes null and builds the notes from the preview planned in the committing transaction.
      */
     forceQualityReview(requirementId: number, notesOrBuilder: string | ((preview: ForceQualityPreview) => string), token: string | null, actor: Actor,
@@ -290,8 +342,8 @@ export function createSupabaseWriteAdapter(config: AdapterConfig, { shareIdentit
         return Promise.reject(new ManufacturingWriteError("Enter a reason for the QC failure", 400));
       }
       return transact(actor, "qc_review", (plan, state) => {
-        if (token !== null && token !== state.token) throw new ManufacturingWriteError("Manufacturing changed. Refresh the preview and review the affected work before submitting again.", 409);
         assertForceEligible(state, requirementId);
+        if (token !== null && token !== forceQualityToken(state, requirementId)) throw new ManufacturingWriteError("This part changed. Refresh the preview and review the affected work before submitting again.", 409);
         const preview = plan.forceCompletePrerequisites(requirementId, actor, reviewedAt);
         const notes = typeof notesOrBuilder === "function" ? notesOrBuilder(preview) : notesOrBuilder;
         // A forced failure rejects the whole batch, which the database requires as an explicit quantity.
@@ -453,45 +505,56 @@ export function createSupabaseWriteAdapter(config: AdapterConfig, { shareIdentit
     },
     async updateRequirementNotes(requirementId: number, notes: string, actor: Actor) {
       assertActor(actor);
-      const state = await rpc<WriteState>("manufacturing_write_state");
-      requirement(state, requirementId);
-      return idempotentRpc<{ requirementId: number; productionNotes: string }>("manufacturing_update_requirement_notes", {
-        p_request_id: crypto.randomUUID(),
-        p_actor: actor.id,
-        p_expected: state.token,
-        p_requirement_id: requirementId,
-        p_notes: notes,
-        p_result: { requirementId, productionNotes: notes },
+      return withFreshSnapshot(async () => {
+        const state = await rpc<WriteState>("manufacturing_write_state");
+        requirement(state, requirementId);
+        return idempotentRpc<{ requirementId: number; productionNotes: string }>("manufacturing_update_requirement_notes", {
+          p_request_id: crypto.randomUUID(),
+          p_actor: actor.id,
+          p_expected: state.token,
+          p_requirement_id: requirementId,
+          p_notes: notes,
+          p_result: { requirementId, productionNotes: notes },
+        });
       });
     },
     async setRequirementObsolete(requirementId: number, obsolete: boolean, expectedVersion: number, actor: Actor) {
       assertActor(actor);
-      const state = await rpc<WriteState>("manufacturing_write_state");
-      const row = requirement(state, requirementId);
-      if (Number(row.obsoletion_version ?? 0) !== expectedVersion) {
-        throw new ManufacturingWriteError("Obsoletion changed. Refresh before trying again.", 409);
-      }
-      const body = { p_request_id: crypto.randomUUID(), p_actor: actor.id, p_expected: state.token,
-        p_requirement_id: requirementId, p_obsolete: obsolete, p_version: expectedVersion };
-      const rows = await withIdentityRows(state);
-      const notificationContext = {
-        ...notificationPartContext({ ...state, rows }, requirementId),
-        previousObsolete: Boolean(row.obsolete),
-        revision: String(row.required_part_revision ?? ""),
-        location: row.part_location == null ? null : String(row.part_location),
-      };
-      const result = await idempotentRpc<{ requirementId: number; obsolete: boolean; obsoletionVersion: number }>("manufacturing_set_requirement_obsolete", body);
-      return { ...result, notificationContext };
+      return withFreshSnapshot(async () => {
+        const state = await rpc<WriteState>("manufacturing_write_state");
+        const row = requirement(state, requirementId);
+        if (Number(row.obsoletion_version ?? 0) !== expectedVersion) {
+          throw new ManufacturingWriteError("Obsoletion changed. Refresh before trying again.", 409);
+        }
+        const body = { p_request_id: crypto.randomUUID(), p_actor: actor.id, p_expected: state.token,
+          p_requirement_id: requirementId, p_obsolete: obsolete, p_version: expectedVersion };
+        const rows = await withIdentityRows(state);
+        const notificationContext = {
+          ...notificationPartContext({ ...state, rows }, requirementId),
+          previousObsolete: Boolean(row.obsolete),
+          revision: String(row.required_part_revision ?? ""),
+          location: row.part_location == null ? null : String(row.part_location),
+        };
+        const result = await idempotentRpc<{ requirementId: number; obsolete: boolean; obsoletionVersion: number }>("manufacturing_set_requirement_obsolete", body);
+        return { ...result, notificationContext };
+      });
     },
     async setRequirementHidden(requirementId: number, hidden: boolean, expectedVersion: number, actor: Actor) {
       assertActor(actor);
-      const state = await rpc<WriteState>("manufacturing_write_state");
-      const row = requirement(state, requirementId);
-      if (Number(row.visibility_version ?? 0) !== expectedVersion) throw new ManufacturingWriteError("Visibility changed. Refresh before trying again.", 409);
-      if (hidden && !row.obsolete) throw new ManufacturingWriteError("Only obsolete requirements can be hidden", 409);
-      const body = { p_request_id: crypto.randomUUID(), p_actor: actor.id, p_expected: state.token,
-        p_requirement_id: requirementId, p_hidden: hidden, p_version: expectedVersion };
-      return idempotentRpc<{ requirementId: number; hidden: boolean; visibilityVersion: number }>("manufacturing_set_requirement_hidden", body);
+      return withFreshSnapshot(async () => {
+        const state = await rpc<WriteState>("manufacturing_write_state");
+        const row = requirement(state, requirementId);
+        if (Number(row.visibility_version ?? 0) !== expectedVersion) throw new ManufacturingWriteError("Visibility changed. Refresh before trying again.", 409);
+        if (hidden && !row.obsolete) throw new ManufacturingWriteError("Only obsolete requirements can be hidden", 409);
+        const body = { p_request_id: crypto.randomUUID(), p_actor: actor.id, p_expected: state.token,
+          p_requirement_id: requirementId, p_hidden: hidden, p_version: expectedVersion };
+        return idempotentRpc<{ requirementId: number; hidden: boolean; visibilityVersion: number }>("manufacturing_set_requirement_hidden", body);
+      });
+    },
+    /** Renames a robot, or shows or hides all of its parts. Changes no manufacturing record. */
+    async setRobot(code: string, { name, hidden }: { name?: string; hidden?: boolean }, actor: Actor) {
+      assertActor(actor);
+      return rpc<RobotSettings>("manufacturing_set_robot", { p_actor: actor.id, p_code: code, p_name: name ?? null, p_hidden: hidden ?? null });
     },
     readEngineeringOverrideState(requirementId: number) {
       return rpc<EngineeringOverrideState>("manufacturing_engineering_override_state", { p_requirement_id: requirementId });
@@ -535,33 +598,35 @@ export function createSupabaseWriteAdapter(config: AdapterConfig, { shareIdentit
     },
     async applyEngineeringOverrides(requirementId: number, fields: EngineeringOverrideFields, expectedToken: string, reason: string, actor: Actor) {
       assertActor(actor);
-      const [state, overrideState] = await Promise.all([
-        rpc<WriteState>("manufacturing_write_state"),
-        rpc<EngineeringOverrideState>("manufacturing_engineering_override_state", { p_requirement_id: requirementId }),
-      ]);
-      if (overrideState.token !== expectedToken) throw new ManufacturingWriteError(STALE_OVERRIDE_MESSAGE, 409);
-      const rows = await withIdentityRows(state);
-      let plan: ReturnType<typeof planEngineeringOverrides>;
-      try { plan = planEngineeringOverrides({ rows, state: overrideState, requirementId, fields, actor }); }
-      catch (error) {
-        if (error instanceof EngineeringOverrideError) throw new ManufacturingWriteError(error.message, error.status);
-        throw error;
-      }
-      if (!plan.overrides.length && !plan.changes.length && !plan.inserts.length) throw new ManufacturingWriteError("Nothing to change", 400);
-      const result = {
-        requirementId,
-        changes: plan.summary,
-        requirementStatus: plan.requirementStatus,
-        notificationContext: {
-          ...notificationPartContext({ ...state, rows }, requirementId),
-          ...(plan.partName ? { partName: plan.partName } : {}),
-          routingChanged: plan.routingChanged,
-        },
-      };
-      const body = { p_request_id: crypto.randomUUID(), p_actor: actor.id, p_expected: state.token, p_override_token: overrideState.token,
-        p_requirement_id: requirementId, p_overrides: plan.overrides, p_changes: plan.changes, p_inserts: plan.inserts,
-        p_reason: reason.trim(), p_result: result };
-      return idempotentRpc<typeof result>("manufacturing_apply_engineering_overrides", body);
+      return withFreshSnapshot(async () => {
+        const [state, overrideState] = await Promise.all([
+          rpc<WriteState>("manufacturing_write_state"),
+          rpc<EngineeringOverrideState>("manufacturing_engineering_override_state", { p_requirement_id: requirementId }),
+        ]);
+        if (overrideState.token !== expectedToken) throw new ManufacturingWriteError(STALE_OVERRIDE_MESSAGE, 409);
+        const rows = await withIdentityRows(state);
+        let plan: ReturnType<typeof planEngineeringOverrides>;
+        try { plan = planEngineeringOverrides({ rows, state: overrideState, requirementId, fields, actor }); }
+        catch (error) {
+          if (error instanceof EngineeringOverrideError) throw new ManufacturingWriteError(error.message, error.status);
+          throw error;
+        }
+        if (!plan.overrides.length && !plan.changes.length && !plan.inserts.length) throw new ManufacturingWriteError("Nothing to change", 400);
+        const result = {
+          requirementId,
+          changes: plan.summary,
+          requirementStatus: plan.requirementStatus,
+          notificationContext: {
+            ...notificationPartContext({ ...state, rows }, requirementId),
+            ...(plan.partName ? { partName: plan.partName } : {}),
+            routingChanged: plan.routingChanged,
+          },
+        };
+        const body = { p_request_id: crypto.randomUUID(), p_actor: actor.id, p_expected: state.token, p_override_token: overrideState.token,
+          p_requirement_id: requirementId, p_overrides: plan.overrides, p_changes: plan.changes, p_inserts: plan.inserts,
+          p_reason: reason.trim(), p_result: result };
+        return idempotentRpc<typeof result>("manufacturing_apply_engineering_overrides", body);
+      });
     },
     async setAttachmentOverride(requirementId: number, kind: OverrideFileKind, file: { name: string; sha256: string; byteSize: number } | null,
       expectedToken: string, reason: string, actor: Actor) {

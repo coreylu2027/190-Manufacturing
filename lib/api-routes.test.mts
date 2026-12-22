@@ -38,6 +38,53 @@ const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
 
 const admin = { id: "admin", name: "Alex A.", approved: true, role: "admin" };
 
+test("only approved admins can show, hide, or rename a robot", async () => {
+  let user: typeof admin | null = null;
+  const writes: unknown[][] = [];
+  const api = route("../app/api/admin/robots/route.ts", {
+    zod: { z },
+    "@/lib/api-route": apiRoute(async () => user),
+    "@/lib/manufacturing": { setRobot: async (...args: unknown[]) => { writes.push(args.slice(0, 2)); return { code: args[0] }; } },
+  });
+  const send = async (body: unknown) => (await api.PATCH(new Request("https://example.com/api/admin/robots", { method: "PATCH", body: JSON.stringify(body) }))).status;
+  assert.equal(await send({ code: "26C", hidden: true }), 401);
+  user = { ...admin, role: "machinist" };
+  assert.equal(await send({ code: "26C", hidden: true }), 403);
+  user = { ...admin, approved: false };
+  assert.equal(await send({ code: "26C", hidden: true }), 403);
+  user = admin;
+  for (const body of [{ code: "26C" }, { hidden: true }, { code: "26C", name: "  " }, { code: "26C", name: "x".repeat(61) }, { code: "26'C", hidden: true }]) {
+    assert.equal(await send(body), 400, JSON.stringify(body));
+  }
+  assert.deepEqual(writes, []);
+  assert.equal(await send({ code: "26C", hidden: true }), 200);
+  assert.equal(await send({ code: "190B-26", name: " Practice robot " }), 200);
+  assert.deepEqual(plain(writes), [["26C", { hidden: true }], ["190B-26", { name: "Practice robot" }]]);
+});
+
+test("the corrections report and alerts leave out hidden robots", async () => {
+  const cache = { getCurrentManufacturingSnapshot: async () => ({ snapshot: { hiddenRequirementIds: [20], hiddenPartIds: [3] } }) };
+  const corrections = route("../app/api/admin/engineering-corrections/route.ts", {
+    "@/lib/api-route": apiRoute(async () => admin), "@/lib/manufacturing/cache": cache,
+    "@/lib/manufacturing": { readEngineeringCorrections: async () => [
+      { requirement_id: 20, part_id: 4 }, { requirement_id: 21, part_id: 3 }, { requirement_id: null, part_id: 3 }, { requirement_id: null, part_id: 4 },
+    ] },
+  });
+  assert.deepEqual(plain((await corrections.GET()).body.corrections), [{ requirement_id: 21, part_id: 3 }, { requirement_id: null, part_id: 4 }]);
+
+  const alerts = [{ id: "a", data: { requirementId: 20 } }, { id: "b", data: { requirementId: 21 } }, { id: "c", data: { proposalId: "x" } }, { id: "d", data: null }];
+  const query = { select: () => query, eq: () => query, is: () => query, order: async () => ({ data: alerts, error: null }) };
+  const listed = async (snapshots: unknown) => {
+    const api = route("../app/api/notifications/route.ts", {
+      "@/lib/api-route": apiRoute(async () => admin), "@/lib/manufacturing/cache": snapshots,
+      "@/lib/supabase/admin": { createAdminClient: () => ({ from: () => query }) },
+    });
+    return plain((await api.GET()).body.notifications).map((alert: { id: string }) => alert.id).join("");
+  };
+  assert.equal(await listed(cache), "bcd");
+  assert.equal(await listed({ getCurrentManufacturingSnapshot: async () => { throw new Error("offline"); } }), "abcd");
+});
+
 test("only approved admins can hide requirements through the API", async () => {
   let user: { id: string; name: string; approved: boolean; role: string } | null = null;
   let writes = 0;
