@@ -44,7 +44,10 @@ concurrency:
   # A newer dispatch waits for a staging run instead of interrupting its writes.
   cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
 
+# Repository variables move the sync to a new robot; see docs/engineering-sync-review.md.
 env:
+  SYNC_LABEL: ${{ vars.ONSHAPE_SYNC_LABEL || 'Poot Horse' }}
+  PARTNUMBER_PREFIXES: ${{ vars.ONSHAPE_PARTNUMBER_PREFIXES || 'P-190B-26' }}
   DEFAULT_ONSHAPE_SUBASSEMBLY_URLS: |-
     https://frc190.onshape.com/documents/0b93a945f55626752d97aece/w/2702276d5f65f473e96092c1/e/29cefa513e5d1d9883644c29
     https://frc190.onshape.com/documents/e6a03477fcf74dae02a191b5/w/af849f9a5aae8b198e57dc0d/e/e8cdd43e3043c566dad73817
@@ -85,7 +88,6 @@ jobs:
       - name: Stage BOM for administrator review
         env:
           STAGE_FOR_REVIEW: "true"
-          SYNC_LABEL: Poot Horse
           MANUFACTURING_APP_URL: ${{ vars.MANUFACTURING_APP_URL }}
           FORCE_REFRESH: ${{ github.event_name == 'workflow_dispatch' && inputs.force_refresh }}
           ONSHAPE_ACCESS_KEY: ${{ secrets.ONSHAPE_ACCESS_KEY }}
@@ -93,13 +95,12 @@ jobs:
           ONSHAPE_DOC_URL: >-
             ${{ github.event_name == 'workflow_dispatch' &&
                 inputs.onshape_doc_url || secrets.ONSHAPE_DOC_URL_EPSILON }}
-          PARTNUMBER_PREFIXES: "P-190B-26"
           SYNC_COTS_PARTS: "false"
           USE_SUBASSEMBLY_LIST: >-
             ${{ github.event_name != 'workflow_dispatch' || inputs.use_subassembly_list }}
           ONSHAPE_SUBASSEMBLY_URLS: >-
             ${{ github.event_name == 'workflow_dispatch' && inputs.subassembly_urls ||
-                env.DEFAULT_ONSHAPE_SUBASSEMBLY_URLS }}
+                vars.ONSHAPE_SUBASSEMBLY_URLS || env.DEFAULT_ONSHAPE_SUBASSEMBLY_URLS }}
           SYNC_CAD_FILES: >-
             ${{ github.event_name != 'workflow_dispatch' || inputs.sync_cad_files }}
 
@@ -138,11 +139,10 @@ jobs:
           ONSHAPE_ACCESS_KEY: ${{ secrets.ONSHAPE_ACCESS_KEY }}
           ONSHAPE_SECRET_KEY: ${{ secrets.ONSHAPE_SECRET_KEY }}
           ONSHAPE_DOC_URL: ${{ inputs.onshape_doc_url || secrets.ONSHAPE_DOC_URL_EPSILON }}
-          PARTNUMBER_PREFIXES: "P-190B-26"
           SYNC_COTS_PARTS: "false"
           USE_SUBASSEMBLY_LIST: ${{ inputs.use_subassembly_list }}
           ONSHAPE_SUBASSEMBLY_URLS: >-
-            ${{ inputs.subassembly_urls || env.DEFAULT_ONSHAPE_SUBASSEMBLY_URLS }}
+            ${{ inputs.subassembly_urls || vars.ONSHAPE_SUBASSEMBLY_URLS || env.DEFAULT_ONSHAPE_SUBASSEMBLY_URLS }}
           SYNC_CAD_FILES: ${{ inputs.sync_cad_files }}
         run: >-
           python integrations/onshape/OnshapeToSupabase.py

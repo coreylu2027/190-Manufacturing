@@ -939,5 +939,32 @@
   ],
   "retractedQualityReviewIds": [
     3
-  ]
+  ],
+  "robots": [
+    {
+      "code": "other",
+      "name": "Other parts",
+      "hidden": false,
+      "changedBy": null,
+      "changedAt": null,
+      "parts": 5,
+      "inProgress": 1,
+      "assemblies": [
+        {
+          "number": "A-ROOT",
+          "name": null,
+          "document": "Doc A",
+          "parts": 4
+        },
+        {
+          "number": "A-SUB",
+          "name": null,
+          "document": "Doc C",
+          "parts": 1
+        }
+      ]
+    }
+  ],
+  "hiddenRequirementIds": [],
+  "hiddenPartIds": []
 }

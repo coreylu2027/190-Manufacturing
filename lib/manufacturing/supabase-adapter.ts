@@ -1,5 +1,6 @@
 import type { ManufacturingAttachment, NormalizedRow } from "./model.ts";
 import { projectCotsRequirements, projectOperations, projectFinishing } from "./projections.ts";
+import { applyRobotVisibility, type RobotSettings } from "./robots.ts";
 export interface AdapterConfig { url: string; serviceKey: string; fetch?: typeof fetch }
 const SNAPSHOT_ENTITIES = ["assemblies", "parts", "requirements", "operations", "finishing"] as const;
 const READ_CONCURRENCY = 2;
@@ -80,13 +81,25 @@ export function createSupabaseManufacturingAdapter(config: AdapterConfig) {
     }
     return Object.fromEntries(entries);
   }
+  async function readRobotSettings(): Promise<RobotSettings[]> {
+    const response = await postgrestRpc(config, "manufacturing_robot_settings", { body: {} });
+    // Until the robot-visibility migration is applied, every robot is shown.
+    if (response.status === 404) return [];
+    if (!response.ok) throw new Error(`Supabase robot visibility read failed (${response.status})`);
+    const data = await response.json() as unknown;
+    if (!Array.isArray(data)) throw new Error("Invalid robot visibility settings");
+    return data as RobotSettings[];
+  }
   async function readSnapshot() {
-    const [rows, attachments] = await Promise.all([readRows(), readAttachments()]);
+    const [allRows, attachments, settings] = await Promise.all([readRows(), readAttachments(), readRobotSettings()]);
+    // Hidden robots are dropped before anything is projected, so no page or file route can show them.
+    const { rows, ...visibility } = applyRobotVisibility(allRows as Parameters<typeof applyRobotVisibility>[0], settings);
     const operations = projectOperations(rows.operations, rows.requirements, rows.parts, attachments, rows.assemblies);
     return {
       operations,
       jobs: projectFinishing(rows.finishing, rows.requirements, attachments, rows.operations, rows.parts, rows.assemblies),
       cotsRequirements: projectCotsRequirements(rows.requirements, rows.parts, rows.assemblies, operations),
+      ...visibility,
     };
   }
   return { readEntity, readAttachments, readDataVersion, readSnapshot };

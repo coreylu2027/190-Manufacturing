@@ -92,6 +92,20 @@ test("Force QC preserves completed credit, clears claims, includes CAM, and comm
   assert.equal(changes.find(change => change.entity === "requirements")!.patch.status, "Complete");
 });
 
+test("a Force QC preview survives unrelated shop work but not a change to its own part", async () => {
+  const state = withRequirement(fixture(), 21, 13);
+  const { adapter, commits } = harness(state);
+  const preview = await adapter.previewForceQuality(20);
+  state.token = "someone-claimed-elsewhere";
+  state.rows.operations.find((row) => row.id === 13)!.claimed_quantity = 1;
+  await adapter.forceQualityReview(20, "", preview.token, ACTOR);
+  assert.equal(commits.length, 1);
+  assert.equal(commits[0].p_expected, "someone-claimed-elsewhere");
+  state.rows.operations.find((row) => row.id === 10)!.claimed_quantity = 1;
+  await assert.rejects(adapter.forceQualityReview(20, "", preview.token, ACTOR), /This part changed\. Refresh the preview/);
+  assert.equal(commits.length, 1);
+});
+
 test("Force QC can fail an unfinished batch and return it to manufacturing atomically", async () => {
   const { adapter, commits } = harness(withThreadedInsert(fixture({ operation: {
     status: "In Progress", completed_quantity: 1, claimed_quantity: 1,
@@ -249,15 +263,16 @@ test("Force QC ignores inactive and duplicate rows and preserves already complet
 
 test("Force QC transport retries reuse the atomic payload and database conflicts do not retry", async () => {
   const retry = harness(fixture(), (body, attempt) => { if (attempt === 1) throw new TypeError("Transport lost"); return Response.json(body.p_result); });
-  await retry.adapter.forceQualityReview(20, "", "fixture-token", ACTOR);
+  const { token } = await retry.adapter.previewForceQuality(20);
+  await retry.adapter.forceQualityReview(20, "", token, ACTOR);
   assert.equal(retry.commits.length, 2);
   assert.deepEqual(retry.commits[0], retry.commits[1]);
   const conflict = harness(fixture(), () => Response.json({ code: "PT409" }, { status: 409 }));
-  await assert.rejects(conflict.adapter.forceQualityReview(20, "", "fixture-token", ACTOR), error => error instanceof ManufacturingWriteError && error.status === 409);
+  await assert.rejects(conflict.adapter.forceQualityReview(20, "", token, ACTOR), error => error instanceof ManufacturingWriteError && error.status === 409);
   assert.equal(conflict.commits.length, 1);
 
   const timeout = harness(fixture(), () => Response.json({ code: "57014" }, { status: 500 }));
-  await assert.rejects(timeout.adapter.forceQualityReview(20, "", "fixture-token", ACTOR), error => error instanceof ManufacturingWriteError
+  await assert.rejects(timeout.adapter.forceQualityReview(20, "", token, ACTOR), error => error instanceof ManufacturingWriteError
     && error.status === 503 && /database is busy/.test(error.message));
   assert.equal(timeout.commits.length, 1);
 });
@@ -1286,9 +1301,43 @@ test("bulk completions that move a part commit separately and keep request order
   assert.equal((commits[1].p_result as { storageLocation: string }).storageLocation, "Shelf 1");
 });
 
-test("a rejected bulk commit fails every planned target without retrying", async () => {
+const staleSnapshot = () => Response.json({ code: "PT409", message: "Manufacturing state changed" }, { status: 409 });
+
+test("a write that lost a race over unrelated work replans from fresh state and commits", async () => {
   const state = withRequirement(fixture(), 21, 13);
-  const { adapter, commits } = harness(state, () => Response.json({ code: "PT409", message: "Manufacturing state changed" }, { status: 409 }));
+  const { adapter, commits } = harness(state, (body, attempt) => {
+    if (attempt > 1) return Response.json(body.p_result);
+    state.token = "after-someone-else";
+    return staleSnapshot();
+  });
+  await adapter.applyQuantityAction(10, "claim", 1, ACTOR);
+  assert.equal(commits.length, 2);
+  assert.equal(commits[1].p_expected, "after-someone-else");
+  assert.notEqual(commits[1].p_request_id, commits[0].p_request_id);
+  const bulk = harness(state, (body, attempt) => attempt > 1 ? Response.json(body.p_result) : staleSnapshot());
+  const results = await bulk.adapter.applyQuantityActions("claim", [{ id: 10, quantity: 1 }, { id: 13, quantity: 1 }], ACTOR);
+  assert.deepEqual(results.map((result) => result.status), ["fulfilled", "fulfilled"]);
+  assert.equal(bulk.commits.length, 2);
+  const notes = harness(state, (body, attempt) => attempt > 1 ? Response.json(body.p_result) : staleSnapshot());
+  await notes.adapter.updateRequirementNotes(20, "Deburr", ACTOR);
+  assert.equal(notes.commits.length, 2);
+});
+
+test("a write that lost a race over the same part is refused, not reapplied", async () => {
+  const state = fixture();
+  const { adapter, commits } = harness(state, () => {
+    Object.assign(state.rows.operations[0], { status: "In Progress", claimed_quantity: 2,
+      quantity_ledger: JSON.stringify([{ userId: "other", name: "Other O.", claimed: 2, completed: 0 }]) });
+    return staleSnapshot();
+  });
+  await assert.rejects(adapter.applyQuantityAction(10, "claim", 1, ACTOR), (error) =>
+    error instanceof ManufacturingWriteError && error.status === 409 && !/Refresh and try again/.test(error.message));
+  assert.equal(commits.length, 1);
+});
+
+test("a bulk commit refused for its own reason fails every planned target without retrying", async () => {
+  const state = withRequirement(fixture(), 21, 13);
+  const { adapter, commits } = harness(state, () => Response.json({ code: "PT409", message: "Manufacturing row missing" }, { status: 409 }));
   const results = await adapter.applyQuantityActions("claim", [{ id: 10, quantity: 1 }, { id: 13, quantity: 1 }], ACTOR);
   assert.equal(commits.length, 1);
   for (const result of results) {

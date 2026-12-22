@@ -27,6 +27,9 @@ administrators approve, trim, or deny it at `/admin/sync` before anything
 reaches the shop. See the [sync review runbook](docs/engineering-sync-review.md)
 for setup and the GitHub Actions secrets it needs.
 
+Administrators show or hide whole robots, such as last season's, from the Admin
+page. See [Showing and hiding robots](docs/robot-visibility.md).
+
 ## To-Do List
 
 - [X] Allow stealing of production tasks
@@ -81,6 +84,10 @@ instead of loading demo data or falling back to another backend.
 `npm test` runs the unit tests under `lib/` and the SQL suites under
 `scripts/manufacturing-migration/`. The SQL suites install the real schema into
 in-memory PostgreSQL (PGlite) and never contact Supabase or Onshape.
+
+`npm run e2e` drives the built app in a real browser against a local Supabase
+stack and a made-up season of parts. It needs Docker; see
+[`e2e/README.md`](e2e/README.md).
 
 ## Manufacturing writes
 

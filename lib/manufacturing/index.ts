@@ -14,6 +14,7 @@ export const getQualityReviews: Writer["qualityReviews"] = async () => writer().
 
 export const setRequirementObsolete: Writer["setRequirementObsolete"] = async (...args) => writer().setRequirementObsolete(...args);
 export const setRequirementHidden: Writer["setRequirementHidden"] = async (...args) => writer().setRequirementHidden(...args);
+export const setRobot: Writer["setRobot"] = async (...args) => writer().setRobot(...args);
 export const readEngineeringOverrideState: Writer["readEngineeringOverrideState"] = async (...args) => writer().readEngineeringOverrideState(...args);
 export const readRequirementHistory: Writer["readRequirementHistory"] = async (...args) => writer().readRequirementHistory(...args);
 export const readEngineeringCorrections: Writer["readEngineeringCorrections"] = async () => writer().readEngineeringCorrections();

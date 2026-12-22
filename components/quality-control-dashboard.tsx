@@ -30,7 +30,7 @@ import { toast } from "sonner";
 import { StorageLocationEditor } from "@/components/storage-location-editor";
 import { ManufacturingFileLink } from "@/components/manufacturing-file-link";
 import { saveProductionNotes } from "@/components/production-requirement-notes";
-import { BASE_ROW_SELECTION, FILTERABLE_COL_DEF, isUserSelectionSource, SELECTION_COLUMN_DEF, syncGridSelection, workspaceGridTheme } from "@/components/workspace-grid";
+import { BASE_ROW_SELECTION, FILTERABLE_COL_DEF, isUserSelectionSource, rowsSelectedAtEvent, SELECTION_COLUMN_DEF, syncGridSelection, workspaceGridTheme } from "@/components/workspace-grid";
 import { EmptyState, PartModelPreview, QualityFailureCallout, StatTiles } from "@/components/workspace-ui";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -481,16 +481,16 @@ export function QualityControlDashboard() {
               <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input value={search} onChange={(event) => setSearch(event.target.value)} className="h-9 bg-card pl-9" placeholder="Search part, assembly, operation, machinist, notes…" />
             </div>
-            <Select value={result} onValueChange={(value) => setResult((value ?? "all") as "all" | QualityResult)}>
-              <SelectTrigger className="h-9 w-full bg-card xl:w-44"><SlidersHorizontal className="text-muted-foreground" /><SelectValue placeholder="All QC statuses" /></SelectTrigger>
+            <Select items={{ all: "All QC statuses", pending: "Awaiting QC", passed: "QC passed", failed: "QC failed" }} value={result} onValueChange={(value) => setResult((value ?? "all") as "all" | QualityResult)}>
+              <SelectTrigger className="h-9 w-full bg-card xl:w-44"><SlidersHorizontal className="text-muted-foreground" /><SelectValue /></SelectTrigger>
               <SelectContent><SelectItem value="all">All QC statuses</SelectItem><SelectItem value="pending">Awaiting QC</SelectItem><SelectItem value="passed">QC passed</SelectItem><SelectItem value="failed">QC failed</SelectItem></SelectContent>
             </Select>
-            <Select value={machine} onValueChange={(value) => setMachine(value ?? "all")}>
-              <SelectTrigger className="h-9 w-full bg-card xl:w-48"><ClipboardCheck className="text-muted-foreground" /><SelectValue placeholder="All machines" /></SelectTrigger>
+            <Select items={{ all: "All machines" }} value={machine} onValueChange={(value) => setMachine(value ?? "all")}>
+              <SelectTrigger className="h-9 w-full bg-card xl:w-48"><ClipboardCheck className="text-muted-foreground" /><SelectValue /></SelectTrigger>
               <SelectContent><SelectItem value="all">All machines</SelectItem>{machines.map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}</SelectContent>
             </Select>
-            <Select value={location} onValueChange={(value) => setLocation(value ?? "all")}>
-              <SelectTrigger className="h-9 w-full bg-card xl:w-48"><MapPin className="text-muted-foreground" /><SelectValue placeholder="All locations" /></SelectTrigger>
+            <Select items={{ all: "All locations", unassigned: "Not recorded" }} value={location} onValueChange={(value) => setLocation(value ?? "all")}>
+              <SelectTrigger className="h-9 w-full bg-card xl:w-48"><MapPin className="text-muted-foreground" /><SelectValue /></SelectTrigger>
               <SelectContent><SelectItem value="all">All locations</SelectItem>{locations.map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}<SelectItem value="unassigned">Not recorded</SelectItem></SelectContent>
             </Select>
             </div>
@@ -525,9 +525,9 @@ export function QualityControlDashboard() {
                 selectionColumnDef={SELECTION_COLUMN_DEF}
                 onGridReady={syncSelection}
                 onRowDataUpdated={syncSelection}
-                onSelectionChanged={({ api, source }) => {
-                  if (!isUserSelectionSource(source)) return;
-                  setBulkIds((ids) => mergeVisibleSelection(ids, filtered.map((item) => item.requirementId), api.getSelectedRows().map((item) => item.requirementId)));
+                onSelectionChanged={(event) => {
+                  if (!isUserSelectionSource(event.source)) return;
+                  setBulkIds((ids) => mergeVisibleSelection(ids, filtered.map((item) => item.requirementId), rowsSelectedAtEvent(event).map((item) => item.requirementId)));
                 }}
                 theme={gridTheme}
                 rowData={filtered}

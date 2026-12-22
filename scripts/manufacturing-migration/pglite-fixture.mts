@@ -43,7 +43,7 @@ export const ENGINEERING_SYNC_STUB = `create table manufacturing.engineering_syn
  * supabase/staging. The engineering-sync API comes before the migrations that
  * patch its apply function or hook its run status.
  */
-const SCHEMA_ORDER = [
+export const SCHEMA_ORDER = [
   "migrations/202609010001_admin_approval_and_qc", "migrations/202609010002_profile_permissions",
   "migrations/202609010003_notifications", "migrations/202609010004_notification_realtime",
   "migrations/202609010005_profile_last_seen", "migrations/202609040001_requirement_level_qc",
@@ -66,6 +66,7 @@ const SCHEMA_ORDER = [
   "migrations/20261018000000_lock_down_public_tables",
   "migrations/202611230001_engineering_sync_identity",
   "migrations/202611230002_review_and_shop_names",
+  "migrations/202612210001_robot_visibility",
 ];
 
 export async function createDatabase(setup: string) {

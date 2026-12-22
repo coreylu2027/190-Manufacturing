@@ -1,6 +1,6 @@
 "use client";
 
-import { AllCommunityModule, ModuleRegistry, themeQuartz, type ColDef, type GridApi, type IRowNode } from "ag-grid-community";
+import { AllCommunityModule, ModuleRegistry, themeQuartz, type ColDef, type GridApi, type IRowNode, type SelectionChangedEvent } from "ag-grid-community";
 
 import { PartNumberCell } from "@/components/copy-part-number";
 
@@ -58,6 +58,14 @@ export const FILTERABLE_COL_DEF = { sortable: true, filter: true, resizable: tru
 /** False for selection events caused by syncGridSelection or row data changes rather than the user. */
 export function isUserSelectionSource(source: string) {
   return !["api", "rowDataChanged", "gridInitializing", "selectableChanged"].includes(source);
+}
+
+/**
+ * The rows selected when the user clicked. The grid reports clicks asynchronously, so
+ * api.getSelectedRows() has already lost the click if a search or live refresh replaced the rows.
+ */
+export function rowsSelectedAtEvent<T>({ selectedNodes }: SelectionChangedEvent<T>) {
+  return (selectedNodes ?? []).flatMap((node) => node.data ? [node.data] : []);
 }
 
 /** Pushes the React-held selection into the grid; run on grid ready, row data updates and selection changes. */

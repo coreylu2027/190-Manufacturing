@@ -108,6 +108,22 @@ Optional repository **variable** `MANUFACTURING_APP_URL` (the app origin, for
 example `https://manufacturing.example.com`) adds a review link to the job
 summary.
 
+### Starting a new season
+
+The workflow defaults to the 2026 robot. These repository **variables** point it
+at another one without a code change:
+
+| Variable | Value | Default |
+| --- | --- | --- |
+| `ONSHAPE_PARTNUMBER_PREFIXES` | Comma-separated prefixes; parts with any other number are ignored | `P-190B-26` |
+| `ONSHAPE_SUBASSEMBLY_URLS` | Manufacturing-root assembly URLs, separated by commas or newlines | The seven 2026 roots |
+| `ONSHAPE_SYNC_LABEL` | Name shown on the review page | `Poot Horse` |
+
+A sync only changes parts under the assemblies it covers, so the previous robot
+stays in the shop until an admin turns it off in **Admin > Robots**. Give each
+version's Onshape documents their own code (`A-27A-…`, `A-27B-…`) so it gets its
+own switch. See [Showing and hiding robots](robot-visibility.md).
+
 ## Verification
 
 - `npm run onshape:test` — sync CLI, including staging (mocked APIs).
