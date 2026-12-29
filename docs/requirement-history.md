@@ -6,7 +6,7 @@ Each Production and Operations detail panel has a **History** timeline for the
 production requirement, newest first. It combines:
 
 - every recorded shop write that touched the requirement, its operations, or its
-  finishing job (claims, completions, releases, steals, CAM handoffs, locations,
+  finishing job (claims, assignments, completions, releases, steals, CAM handoffs, locations,
   notes, obsoletion, visibility), from `manufacturing.write_history`;
 - part-level Onshape corrections (name, material, files), which apply to every
   requirement for the part;

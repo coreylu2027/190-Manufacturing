@@ -2,7 +2,7 @@
 // and numbers are invented; this repository is public, so never paste real
 // BOM data, names or emails here.
 import { randomUUID } from "node:crypto";
-import type { SyncPayload } from "../../lib/engineering-sync-review.ts";
+import type { SyncPayload, SyncReviewRobot } from "../../lib/engineering-sync-review.ts";
 import { psql, stackEnv } from "./stack.mts";
 
 type Finish = "None" | "Red" | "Black";
@@ -27,6 +27,9 @@ const SCENARIO_PARTS = {
   bulkC: ["Spacer 0.75", "Delrin", 8, ["Lathe"], "None"],
   phone: ["Hex shaft", "7075", 2, ["Lathe"], "None"],
   live: ["Pulley flange", "Delrin", 2, ["Lathe"], "None"],
+  assign: ["Idler shaft", "7075", 5, ["Lathe"], "None"],
+  assignA: ["Shim 0.10", "Delrin", 3, ["Lathe"], "None"],
+  assignB: ["Shim 0.20", "Delrin", 3, ["Lathe"], "None"],
 } as const satisfies Record<string, readonly [string, string, number, readonly string[], Finish]>;
 export type Scenario = keyof typeof SCENARIO_PARTS;
 const SCENARIOS = Object.keys(SCENARIO_PARTS) as Scenario[];
@@ -111,9 +114,9 @@ export async function applySync(payload: SyncPayload) {
 }
 
 /** Stages a payload for administrator review and returns the proposal's ID. */
-export async function stageSync(payload: SyncPayload, label: string) {
+export async function stageSync(payload: SyncPayload, label: string, robots: SyncReviewRobot[] = []) {
   const id = await beginRun();
-  const result = await syncRpc<{ status: string }>("manufacturing_stage_engineering_sync", { p_run_id: id, p_payload: payload, p_details: { label } });
+  const result = await syncRpc<{ status: string }>("manufacturing_stage_engineering_sync", { p_run_id: id, p_payload: payload, p_details: { label, robots } });
   if (result.status !== "staged") throw new Error(`Season staging returned ${JSON.stringify(result)}`);
   return id;
 }

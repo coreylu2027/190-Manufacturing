@@ -603,3 +603,20 @@ test("a pending duplicate can rename without claiming the approved account's ass
   await change("test admin", "Pat P.");
   assert.equal((await db.query<{display_name: string}>("select display_name from public.profiles where id=$1", [pending])).rows[0].display_name, "Pat P.");
 });
+
+test("only administrators can assign work, and the history names them as the actor", async () => {
+  const [admin, machinist] = ["00000000-0000-4000-8000-000000000190", "00000000-0000-4000-8000-000000000198"];
+  const assign = async (actor: string, action: string, request = crypto.randomUUID()) => {
+    const { rows: [{ token }] } = await db.query<{ token: string }>("select public.manufacturing_write_state()->>'token' as token");
+    await db.query("select public.manufacturing_commit_with_qc_quantities($1,$2,$3,$4,$5,null,'[]')", [request, actor, action, token,
+      JSON.stringify([{ entity: "finishing", id: -190, patch: { machinist: "Riley R." } }])]);
+    return request;
+  };
+  for (const action of ["assign", "finishing_assign"]) {
+    await assert.rejects(assign(machinist, action), /Administrator required/);
+    const request = await assign(admin, action);
+    assert.deepEqual((await db.query("select actor, action from manufacturing.write_requests where request_id=$1", [request])).rows, [{ actor: admin, action }]);
+  }
+  await assert.rejects(assign(admin, "reassign"), /Invalid manufacturing action/);
+  await assign(machinist, "finishing_claim");
+});

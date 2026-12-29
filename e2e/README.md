@@ -2,7 +2,7 @@
 
 Playwright signs in as an administrator and two machinists and works through a
 made-up 140-part season: claiming, CAM, QC, finishing, printing, bulk actions,
-stealing, notes, files, alerts, hiding a robot, sync review, phone layout, and
+stealing, assigning, notes, files, alerts, hiding a robot, sync settings and review, phone layout, and
 many people writing at once. Everything runs in Docker on your machine. It never reads `.env.local` or
 contacts production, Onshape, Slack, or email.
 

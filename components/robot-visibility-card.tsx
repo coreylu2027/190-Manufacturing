@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
 import { formatShortDateTime } from "@/lib/date-format";
 import { invalidateManufacturingQueries } from "@/lib/query-keys";
 import { requestJson } from "@/lib/request-json";
@@ -56,17 +57,7 @@ function RobotRow({ robot, pending, onChange }: { robot: RobotSummary; pending: 
           </p>
         </div>
         <span className={cn("text-xs font-medium", robot.hidden && "text-muted-foreground")}>{shown ? "Shown" : "Hidden"}</span>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={shown}
-          aria-label={`Show ${robot.name}`}
-          disabled={pending}
-          onClick={() => onChange({ robot, hidden: shown })}
-          className={cn("inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:opacity-60", shown ? "bg-primary" : "bg-muted-foreground/35")}
-        >
-          <span aria-hidden="true" className={cn("size-5 rounded-full bg-white shadow-sm transition-transform", shown ? "translate-x-5" : "translate-x-0")} />
-        </button>
+        <Switch checked={shown} aria-label={`Show ${robot.name}`} disabled={pending} onClick={() => onChange({ robot, hidden: shown })} />
       </div>
       {robot.assemblies.length > 0 && (
         <details className="group mt-1.5 text-xs text-muted-foreground">

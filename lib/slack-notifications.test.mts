@@ -44,6 +44,15 @@ test("operation notifications combine completion and the Ready for QC transition
   assert.match(JSON.stringify(payload.blocks), /Mill &amp; Lathe/);
 });
 
+test("assignments name both the administrator and the assignee", () => {
+  const part = { requirementId: 20, partNumber: "P-1", partName: "Bracket", assemblyNumber: "A-1", actorName: "Alex A.", assignedTo: "Riley <R.>", quantity: 2 };
+  const operation = formatSlackManufacturingEvent({ ...part, type: "operation_claimed", operationNumber: "OP1", workType: "Manufacturing", machine: "Lathe" });
+  assert.equal(operation.text, "📋 Work assigned: P-1 — Bracket; Alex A. assigned 2 parts for OP1 · Lathe to Riley <R.>");
+  assert.match(JSON.stringify(operation.blocks), /\*OP1 · Lathe\* to Riley &lt;R\.&gt;\./);
+  const finishing = formatSlackManufacturingEvent({ ...part, type: "finishing_claimed", color: "Black" });
+  assert.equal(finishing.text, "📋 Finishing assigned: P-1 — Bracket; Alex A. assigned Black finishing to Riley <R.>");
+});
+
 test("QC notifications include the result, reviewer, notes, and storage location", () => {
   const payload = formatSlackManufacturingEvent({
     type: "qc_reviewed",

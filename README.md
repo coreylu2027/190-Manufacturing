@@ -22,10 +22,10 @@ after QC passes and any required finishing is complete.
 
 The Onshape → Supabase BOM sync lives in [`integrations/onshape`](integrations/onshape)
 and writes the engineering data (parts, requirements, routing, and files) that
-this application reads. The Poot Horse workflow stages each sync, and
-administrators approve, trim, or deny it at `/admin/sync` before anything
-reaches the shop. See the [sync review runbook](docs/engineering-sync-review.md)
-for setup and the GitHub Actions secrets it needs.
+this application reads. Administrators choose which robots to sync and start a
+sync from the Admin page. Each sync is staged, and administrators approve, trim,
+or deny it at `/admin/sync` before anything reaches the shop. See the [sync review runbook](docs/engineering-sync-review.md)
+for setup, the GitHub Actions secrets it needs, and the token behind **Sync now**.
 
 Administrators show or hide whole robots, such as last season's, from the Admin
 page. See [Showing and hiding robots](docs/robot-visibility.md).
@@ -101,6 +101,8 @@ Operations also include whole-number `Claimed Quantity` and `Completed Quantity`
 
 When all remaining parts are already claimed by someone else, the claim action becomes **Steal production requirement**. A second warning confirmation transfers only claimed quantities; completed quantities keep their original attribution. Each displaced account receives a durable unread website alert and a matching email.
 
+Administrators can assign available work to any approved person who has a shop name, from **Assign to someone** in an operation's or finishing job's details or **Bulk assign** in the selection menu. Assigning claims the work for that person, so it appears under their **My work**, and sends them a website alert (live, through Supabase Realtime) and a matching email. A bulk assignment sends one alert per 50 items. Work that someone has already claimed is not reassigned. The part history records the administrator as the actor and names the assignee.
+
 Supported operation statuses are Planned, Ready, In Progress, Blocked, and Complete. QC failures reuse these normal route states instead of introducing a separate rework status.
 
 ### CAM prerequisites
@@ -137,7 +139,7 @@ The reusable notification service in `lib/notifications.ts` stores an in-site al
 
 `RESEND_API_KEY` and `NOTIFICATION_EMAIL_FROM` are server-only. Without both values, website alerts still work and email delivery is recorded as skipped.
 
-`SLACK_WEBHOOK_URL` is optional and server-only. When configured, successful operation and finishing claims, releases, completions, and reopenings are posted to the webhook's channel. Messages also highlight Ready for QC, Ready for Finishing, post-QC-work-ready, and fully complete milestones. Passed, failed, forced, and undone QC reviews; part-location changes; CAM handoff edits; claim takeovers; and administrator operation overrides are also posted. Slack delivery runs after the API response, retries one HTTP 429 response using Slack's `Retry-After` value, and never changes the result of the manufacturing transaction. No-op edits do not post. Keep the webhook URL out of source control; anyone holding it can post to the configured channel.
+`SLACK_WEBHOOK_URL` is optional and server-only. When configured, successful operation and finishing claims, releases, completions, and reopenings are posted to the webhook's channel. Messages also highlight Ready for QC, Ready for Finishing, post-QC-work-ready, and fully complete milestones. Passed, failed, forced, and undone QC reviews; part-location changes; CAM handoff edits; claim takeovers; administrator assignments; and administrator operation overrides are also posted. Slack delivery runs after the API response, retries one HTTP 429 response using Slack's `Retry-After` value, and never changes the result of the manufacturing transaction. No-op edits do not post. Keep the webhook URL out of source control; anyone holding it can post to the configured channel.
 
 ## Assembly GLB previews
 

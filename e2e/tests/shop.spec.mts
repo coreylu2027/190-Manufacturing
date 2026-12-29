@@ -96,6 +96,54 @@ test("stealing a claim transfers it and alerts the previous machinist", async ({
   await expect(alert).toBeHidden();
 });
 
+test("an admin assigns part of a batch and the machinist is alerted live", async ({ admin, riley, part }) => {
+  const number = part("assign");
+  await openWorkspace(riley, "/operations", number);
+  await openWorkspace(admin, "/operations", number);
+  await rowButton(admin, number, "Claim").click();
+  await admin.getByRole("button", { name: "Assign to someone" }).click();
+  const dialog = admin.getByRole("dialog", { name: `Assign ${number}` });
+  await choose(admin, dialog.getByRole("combobox"), runState().accounts.riley.name);
+  await dialog.getByLabel("Number of parts").fill("3");
+  await dialog.getByRole("button", { name: "Assign", exact: true }).click();
+  await expect(toast(admin, `Assigned ${number} to ${runState().accounts.riley.name}`)).toBeVisible();
+
+  const alert = riley.getByRole("dialog", { name: "You were assigned a part" });
+  await expect(alert).toContainText(`3 parts of ${number}`);
+  await alert.getByRole("button", { name: "Acknowledge" }).click();
+  await expect(alert).toBeHidden();
+  await riley.getByRole("button", { name: "My work" }).click();
+  await expect(riley.getByRole("row").filter({ hasText: number })).toBeVisible();
+  const [operation] = await operationsFor(riley, number);
+  expect(operation).toMatchObject({ claimedQuantity: 3, availableQuantity: 2, allocations: [{ userId: runState().accounts.riley.id, claimed: 3 }] });
+});
+
+test("a bulk assignment claims every part, sends one alert, and is refused to machinists", async ({ admin, sam, part }) => {
+  const numbers = [part("assignA"), part("assignB")];
+  const operations = (await Promise.all(numbers.map((number) => operationsFor(admin, number)))).flat();
+  const assigneeId = runState().accounts.sam.id;
+  const data = { work: "operations", assigneeId, items: operations.map(({ id, taskQuantity }) => ({ id, quantity: taskQuantity })) };
+  expect((await sam.request.post("/api/admin/assignments", { data })).status()).toBe(403);
+
+  await sam.goto("/operations");
+  await openWorkspace(admin, "/operations", numbers[0]);
+  for (const number of numbers) {
+    await filterTo(admin, number);
+    await admin.getByRole("row").filter({ hasText: number }).getByRole("checkbox").check();
+  }
+  await admin.getByRole("button", { name: "More bulk actions" }).click();
+  await admin.getByRole("menuitem", { name: "Bulk assign (2)" }).click();
+  const dialog = admin.getByRole("dialog", { name: "Assign 2 jobs" });
+  await choose(admin, dialog.getByRole("combobox"), runState().accounts.sam.name);
+  await dialog.getByRole("button", { name: "Assign", exact: true }).click();
+  await expect(toast(admin, "Assigned 2 jobs to")).toBeVisible();
+  const alert = sam.getByRole("dialog", { name: "You were assigned 2 jobs" });
+  for (const number of numbers) await expect(alert).toContainText(number);
+  await alert.getByRole("button", { name: "Acknowledge" }).click();
+  await expect(alert).toBeHidden();
+  for (const number of numbers) expect((await operationsFor(sam, number))[0]).toMatchObject({ claimedQuantity: 3, availableQuantity: 0 });
+});
+
 test("claiming a print records which printer has it", async ({ sam, part }) => {
   const number = part("print");
   await openWorkspace(sam, "/operations", number);

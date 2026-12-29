@@ -7,7 +7,7 @@ transactional RPC. Shop workflow, assignments, QC, locations, and production
 quantities stay shop-owned.
 
 Moved here from `Team-190/.github` (`pre-2027-onshape_ci/`, branch
-`cots-parts-sync`, commit `900a1fd`). The Poot Horse workflow now lives in this
+`cots-parts-sync`, commit `900a1fd`). The workflow now lives in this
 repository and **stages** each sync for administrator review instead of
 committing it. See [the review runbook](../../docs/engineering-sync-review.md).
 The delta workflow is not wired up here.
@@ -18,27 +18,28 @@ The delta workflow is not wired up here.
 | `test_onshape_to_supabase.py` | Mocked-Onshape unit tests (`npm run onshape:test`) |
 | `../../scripts/manufacturing-migration/onshape-*.test.mjs` | PGlite tests of the engineering RPC against the manufacturing schema |
 | `../../supabase/production/20260906_onshape_engineering_sync.sql` | The engineering RPC, plus `20260910_preserve_unchanged_part_revisions.sql` |
-| `../../.github/workflows/onshape-sync-poot-horse.yml` | Staged Poot Horse sync |
+| `../../.github/workflows/onshape-sync.yml` | Staged sync, started by the app's **Sync now** button or by hand |
 | `../../.github/workflows/onshape-sync-tests.yml` | Offline tests on pull requests |
 
 ## Modes
 
-- **Staged (Poot Horse workflow):** `STAGE_FOR_REVIEW=true` or
+- **Staged (the workflow):** `STAGE_FOR_REVIEW=true` or
   `--stage-for-review`. Files are exported and uploaded to private Storage as
   usual, then the payload is stored by `manufacturing_stage_engineering_sync`.
   Admins approve, trim, or deny it at `/admin/sync`.
 - **Direct:** without the flag, the payload commits immediately through
   `manufacturing_apply_engineering_sync`, as the old workflows did.
-- **Dry run:** `--dry-run [--output-json PATH]` reads Onshape only. It needs no
-  Supabase credentials, never generates a missing BOM, starts no translations,
-  and uploads nothing.
+- **Dry run:** `--dry-run [--output-json PATH]` writes nothing to Supabase. It
+  never generates a missing BOM, starts no translations, and uploads nothing.
+  It needs Supabase credentials only to read the saved robots (`SYNC_ROBOTS`).
 
 ## Configuration
 
 | Variable | Purpose |
 | --- | --- |
 | `ONSHAPE_ACCESS_KEY`, `ONSHAPE_SECRET_KEY` | Onshape API key pair |
-| `USE_SUBASSEMBLY_LIST`, `ONSHAPE_SUBASSEMBLY_URLS` | Sync this list of manufacturing-root URLs (the workflow default) |
+| `SYNC_ROBOTS` | `all`, or names or IDs of robots saved in the app, separated by commas. Each supplies its own URLs and prefixes. While none are saved, the next two rows apply |
+| `USE_SUBASSEMBLY_LIST`, `ONSHAPE_SUBASSEMBLY_URLS` | Sync this list of manufacturing-root URLs |
 | `ONSHAPE_DOC_URL` | Main-workspace assembly to discover direct children from, when the list is off |
 | `PARTNUMBER_PREFIXES` | Team part-number prefixes, such as `P-190B-26` |
 | `SYNC_CAD_FILES` | Export drawing PDFs and STEP files |
@@ -46,7 +47,7 @@ The delta workflow is not wired up here.
 | `FORCE_REFRESH` / `--force-refresh` | Rebuild every resolved root, even at unchanged revisions |
 | `ONSHAPE_EXPORT_TIMEOUT_SECONDS` | Per-translation timeout |
 | `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SECRET_KEY` | Supabase project URL and server-side secret key |
-| `STAGE_FOR_REVIEW`, `SYNC_LABEL` | Stage for review, and the name admins see ("Poot Horse") |
+| `STAGE_FOR_REVIEW`, `SYNC_LABEL` | Stage for review, and the name admins see when no saved robot supplies one |
 | `MANUFACTURING_APP_URL` | Optional app origin, used for the review link in the job summary |
 | `GITHUB_RUN_URL` | Recorded on the sync run |
 
@@ -84,7 +85,8 @@ paths; uploads never overwrite, and duplicates are verified byte for byte.
 Storage and PostgreSQL can't share a transaction, so a failed or denied sync can
 leave unreferenced private objects. A later run reuses them.
 
-Unchanged released root revisions exit before BOM, metadata, or drawing scans.
+Unchanged released root revisions exit before BOM, metadata, or drawing scans,
+unless the robot's prefixes or links changed since the root was last synced.
 Nested BOM quantities multiply through every enclosing subassembly. Changed
 roots share document-name, bulk part-metadata, and document-revision caches.
 

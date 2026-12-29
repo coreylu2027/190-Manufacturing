@@ -29,6 +29,7 @@ different name.
 
 ## Good to know
 
+- This card doesn't decide what is synced; **Admin > Onshape sync** does.
 - A hidden robot can still be synced. The changes appear on the sync review page
   but stay out of the shop until the robot is shown, so show a robot before
   approving work the shop needs to see.

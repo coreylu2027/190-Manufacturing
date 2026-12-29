@@ -1409,3 +1409,40 @@ test("bulk Force QC derives its notes from the preview planned in the same commi
   );
   assert.equal(commits.length, 1);
 });
+
+const ASSIGNEE = { id: "00000000-0000-4000-8000-000000000191", name: "Riley R." };
+
+test("an admin assignment claims work for the assignee, records the admin, and reports unavailable work", async () => {
+  const state = withRequirement(withRequirement(fixture(), 21, 13), 22, 14, { operation: { status: "Planned" } });
+  const { adapter, commits } = harness(state);
+  const results = await adapter.assignOperations([{ id: 10, quantity: 1 }, { id: 13, quantity: 2 }, { id: 14, quantity: 1 }], ASSIGNEE, ACTOR);
+  assert.deepEqual(results.map((result) => result.status), ["fulfilled", "fulfilled", "rejected"]);
+  assert.match(String((results[2] as PromiseRejectedResult).reason), /not available to claim/);
+  assert.equal(commits.length, 1);
+  assert.equal(commits[0].p_action, "assign");
+  assert.equal(commits[0].p_actor, ACTOR.id);
+  const operations = (commits[0].p_changes as Change[]).filter((change) => change.entity === "operations");
+  assert.deepEqual(operations.map((change) => [change.id, JSON.parse(String(change.patch.quantity_ledger))]), [
+    [10, [{ userId: ASSIGNEE.id, name: ASSIGNEE.name, claimed: 1, completed: 0 }]],
+    [13, [{ userId: ASSIGNEE.id, name: ASSIGNEE.name, claimed: 2, completed: 0 }]],
+  ]);
+});
+
+test("an assignment cannot take work someone else already claimed", async () => {
+  const { adapter, commits } = harness(fixture({ operation: { status: "In Progress", claimed_quantity: 2,
+    quantity_ledger: JSON.stringify([{ userId: "00000000-0000-4000-8000-000000000192", name: "Blake B.", claimed: 2, completed: 0 }]) } }));
+  const [result] = await adapter.assignOperations([{ id: 10, quantity: 1 }], ASSIGNEE, ACTOR);
+  assert.equal(result.status, "rejected");
+  const finishing = harness(fixture({ requirement: { status: "Ready for Finishing", finishing: "Black" }, finishing: { machinist: "Blake B." } }));
+  assert.equal((await finishing.adapter.assignFabricationJobs([30], ASSIGNEE, ACTOR))[0].status, "rejected");
+  assert.equal(commits.length + finishing.commits.length, 0);
+});
+
+test("an admin assignment claims a finishing job for the assignee", async () => {
+  const { adapter, commits } = harness(fixture({ requirement: { status: "Ready for Finishing", finishing: "Black" } }));
+  const [result] = await adapter.assignFabricationJobs([30], ASSIGNEE, ACTOR);
+  assert.equal(result.status, "fulfilled");
+  assert.equal(commits[0].p_action, "finishing_assign");
+  assert.equal(commits[0].p_actor, ACTOR.id);
+  assert.deepEqual(commits[0].p_changes, [{ entity: "finishing", id: 30, patch: { machinist: ASSIGNEE.name } }]);
+});

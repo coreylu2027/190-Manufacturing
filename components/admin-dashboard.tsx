@@ -9,6 +9,7 @@ import { toast } from "sonner";
 
 import { EngineeringCorrectionsReport } from "@/components/engineering-corrections-report";
 import { EngineeringSyncCard } from "@/components/engineering-sync-review";
+import { RobotSyncCard } from "@/components/robot-sync-card";
 import { RobotVisibilityCard } from "@/components/robot-visibility-card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -191,6 +192,7 @@ export function AdminDashboard() {
       </div>
 
       <EngineeringSyncCard />
+      <RobotSyncCard />
       {!(query.isError && !query.data) && <RobotVisibilityCard robots={query.data?.robots} />}
 
       <div className="overflow-hidden rounded-2xl border bg-card shadow-[0_14px_42px_rgba(15,23,42,.055)]">

@@ -5,6 +5,7 @@ import { deduplicateOperations, isFinishingComplete, isPostQcOperation, normaliz
 import { createSupabaseManufacturingAdapter, postgrestRpc, type AdapterConfig } from "./supabase-adapter.ts";
 import type { NormalizedRow } from "./model.ts";
 import type { RobotSettings } from "./robots.ts";
+import type { SyncRobot } from "../sync-robots.ts";
 import type { FabricationAction, OperationPatch, OperationQuantityAction, OperationStatus, QualityResult } from "../types.ts";
 import { ROBOT_LOCATION, isStorageLocation, isPrintingOperation, type StorageLocation } from "../storage-locations.ts";
 import { robotPlacementAllowed } from "../obsoletion.ts";
@@ -92,6 +93,8 @@ export function createSupabaseWriteAdapter(config: AdapterConfig, { shareIdentit
       if (error.code === "57014" || error.code === "55P03") {
         throw new ManufacturingWriteError("The manufacturing database is busy. Wait a moment and try again.", 503);
       }
+      // PostgREST can't find the function.
+      if (error.code === "PGRST202") throw new ManufacturingWriteError("The database is missing a migration this feature needs.", 503);
       throw new ManufacturingWriteError("Supabase manufacturing transaction failed; no partial transaction was committed.", 502);
     }
     return response.json();
@@ -401,6 +404,16 @@ export function createSupabaseWriteAdapter(config: AdapterConfig, { shareIdentit
       }
       return results;
     },
+    /** An administrator claims available work for someone else, committed in one transaction. */
+    async assignOperations(items: readonly Pick<QuantityTarget, "id" | "quantity">[], assignee: Actor, actor: Actor) {
+      assertActor(assignee);
+      return transactEach(actor, "assign", items, (plan, state, item) => quantityAction(plan, state, item.id, "claim", item.quantity, assignee));
+    },
+    /** An administrator claims finishing jobs for someone else, committed in one transaction. */
+    async assignFabricationJobs(ids: readonly number[], assignee: Actor, actor: Actor) {
+      assertActor(assignee);
+      return transactEach(actor, "finishing_assign", ids, (plan, state, id) => fabricationAction(plan, state, id, "claim", assignee));
+    },
     stealOperationClaim(id: number, actor: Actor) {
       return transact(actor, "steal", (plan, state) => {
         const row = operation(state, id);
@@ -564,6 +577,19 @@ export function createSupabaseWriteAdapter(config: AdapterConfig, { shareIdentit
     },
     readEngineeringCorrections() {
       return rpc<EngineeringCorrection[]>("manufacturing_engineering_correction_list", {});
+    },
+    /** The robots the Onshape sync covers. */
+    listSyncRobots() {
+      return rpc<SyncRobot[]>("manufacturing_sync_robots");
+    },
+    /** Adds a robot to the Onshape sync (null ID) or replaces its settings. The next sync uses them. */
+    async saveSyncRobot(id: string | null, { name, prefixes, links, enabled }: Pick<SyncRobot, "name" | "prefixes" | "links" | "enabled">, actor: Actor) {
+      assertActor(actor);
+      return rpc<{ id: string }>("manufacturing_save_sync_robot", { p_actor: actor.id, p_id: id, p_name: name, p_prefixes: prefixes, p_links: links, p_enabled: enabled });
+    },
+    async deleteSyncRobot(id: string, actor: Actor) {
+      assertActor(actor);
+      return rpc<{ id: string }>("manufacturing_delete_sync_robot", { p_actor: actor.id, p_id: id });
     },
     listEngineeringSyncProposals(limit = 25) {
       return rpc<SyncProposalSummary[]>("manufacturing_engineering_sync_proposals", { p_limit: limit });

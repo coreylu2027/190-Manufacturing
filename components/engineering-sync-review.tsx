@@ -17,7 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatShortDateTime } from "@/lib/date-format";
 import {
-  describeSyncResult, SYNC_CHANGE_LABELS, syncChangeCounts, syncChangeInScope,
+  describeSyncResult, groupSyncRoots, SYNC_CHANGE_LABELS, syncChangeCounts, syncChangeInScope,
   type StoredSyncReview, type SyncChange, type SyncChangeKind, type SyncProposalStatus, type SyncProposalSummary, type SyncReview,
 } from "@/lib/engineering-sync-review";
 import { invalidateManufacturingQueries } from "@/lib/query-keys";
@@ -77,9 +77,12 @@ function StatusBadge({ status }: { status: SyncProposalStatus }) {
   return <Badge variant="outline" className={STATUS_TONES[status]}>{STATUS_LABELS[status]}</Badge>;
 }
 
+/** Recent staged syncs, newest first. */
+export const useSyncProposals = () => useQuery({ queryKey: ["engineering-sync"], queryFn: fetchProposals });
+
 /** Compact status for the top of the Admin workspace. */
 export function EngineeringSyncCard() {
-  const query = useQuery({ queryKey: ["engineering-sync"], queryFn: fetchProposals });
+  const query = useSyncProposals();
   const pending = query.data?.filter((proposal) => proposal.status === "pending" || proposal.status === "failed") ?? [];
   const latest = query.data?.[0];
   return (
@@ -95,7 +98,7 @@ export function EngineeringSyncCard() {
             : query.isError ? query.error.message
               : pending.length ? `${plural(pending.length, "sync")} waiting for review. Nothing changes in the shop until you approve.`
                 : latest ? `Nothing waiting. Last sync: ${STATUS_LABELS[latest.status].toLowerCase()}${latest.decidedBy ? ` by ${latest.decidedBy}` : ""}, ${formatDate(latest.decidedAt ?? latest.stagedAt)}.`
-                  : "No syncs have been staged yet. Run the Onshape sync workflow to stage one."}
+                  : "No syncs have been staged yet."}
         </p>
       </div>
       <Button variant={pending.length ? "default" : "outline"} nativeButton={false}
@@ -110,7 +113,7 @@ export function EngineeringSyncReview() {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const list = useQuery({ queryKey: ["engineering-sync"], queryFn: fetchProposals });
+  const list = useSyncProposals();
   const selectedId = searchParams.get("proposal") ?? list.data?.[0]?.id ?? null;
 
   return (
@@ -130,7 +133,7 @@ export function EngineeringSyncReview() {
           ) : list.isError ? (
             <p className="p-4 text-sm text-destructive">{list.error.message}</p>
           ) : !list.data.length ? (
-            <p className="p-4 text-sm text-muted-foreground">No syncs yet. Run “Sync Onshape poot_horse BOM” in GitHub Actions to stage one.</p>
+            <p className="p-4 text-sm text-muted-foreground">No syncs yet. Start one with Sync now in the administrator workspace.</p>
           ) : (
             <ul className="max-h-[70vh] divide-y overflow-y-auto">
               {list.data.map((proposal) => (
@@ -203,11 +206,12 @@ function ProposalView({ id }: { id: string }) {
         .join(" ").toLocaleLowerCase().includes(term)));
   }, [kind, review, search]);
 
-  const setApplied = (exclusionId: string, apply: boolean) => setExcluded((current) => {
+  const setAllApplied = (exclusionIds: string[], apply: boolean) => setExcluded((current) => {
     const next = new Set(current);
-    if (apply) next.delete(exclusionId); else next.add(exclusionId);
+    for (const exclusionId of exclusionIds) if (apply) next.delete(exclusionId); else next.add(exclusionId);
     return next;
   });
+  const setApplied = (exclusionId: string, apply: boolean) => setAllApplied([exclusionId], apply);
   const mutation = useMutation({
     mutationFn: (decision: "approve" | "deny") => requestJson<{ status: string; proposal_status: SyncProposalStatus; error?: string }>(
       `/api/admin/engineering-sync/${id}`, {
@@ -253,18 +257,29 @@ function ProposalView({ id }: { id: string }) {
         {review && review.warnings.length > 0 && <Banner tone="warning" icon={TriangleAlert}><p className="font-semibold">The sync reported {plural(review.warnings.length, "warning")}</p><ul className="list-disc space-y-0.5 pl-4">{review.warnings.map((warning) => <li key={warning} className="break-words">{warning}</li>)}</ul></Banner>}
         {review?.notices.map((notice) => <Banner key={notice} tone="info" icon={Info}><p>{notice}</p></Banner>)}
         {decidable && review && review.roots.length > 0 && (
-          <div className="flex flex-wrap gap-2">
-            {review.roots.map((root) => (
-              <label key={root.root} className={cn("flex min-w-56 flex-1 cursor-pointer items-start gap-2.5 rounded-xl border bg-card px-3 py-2.5 sm:flex-none", rootSkipped(root.root) && "opacity-60")}>
-                <Checkbox className="mt-0.5" checked={!rootSkipped(root.root)} disabled={busy || stale} onCheckedChange={(checked) => setApplied(`root:${root.root}`, Boolean(checked))} />
-                <span className="min-w-0">
-                  <span className="block font-mono text-xs font-bold text-primary">{root.root}</span>
-                  <span className="block text-sm font-medium">{root.name || "Manufacturing root"}</span>
-                  <span className="block text-xs text-muted-foreground">Rev {root.before ?? "—"} → {root.after} · {plural(root.changes, "change")}</span>
-                </span>
-              </label>
-            ))}
-          </div>
+          <div className="space-y-3">{groupSyncRoots(review.roots, proposal.details.robots).map((group) => (
+            <div key={group.name ?? ""} role={group.name ? "group" : undefined} aria-label={group.name ?? undefined}>
+              {group.name && (
+                <label className="mb-2 flex w-fit cursor-pointer items-center gap-2.5 px-3 text-sm font-semibold">
+                  <Checkbox checked={group.roots.every((root) => !rootSkipped(root.root))} disabled={busy || stale}
+                    onCheckedChange={(checked) => setAllApplied(group.roots.map((root) => `root:${root.root}`), Boolean(checked))} />
+                  {group.name}<span className="text-xs font-normal text-muted-foreground">{plural(group.roots.reduce((total, root) => total + root.changes, 0), "change")}</span>
+                </label>
+              )}
+              <div className="flex flex-wrap gap-2">
+                {group.roots.map((root) => (
+                  <label key={root.root} className={cn("flex min-w-56 flex-1 cursor-pointer items-start gap-2.5 rounded-xl border bg-card px-3 py-2.5 sm:flex-none", rootSkipped(root.root) && "opacity-60")}>
+                    <Checkbox className="mt-0.5" checked={!rootSkipped(root.root)} disabled={busy || stale} onCheckedChange={(checked) => setApplied(`root:${root.root}`, Boolean(checked))} />
+                    <span className="min-w-0">
+                      <span className="block font-mono text-xs font-bold text-primary">{root.root}</span>
+                      <span className="block text-sm font-medium">{root.name || "Manufacturing root"}</span>
+                      <span className="block text-xs text-muted-foreground">Rev {root.before ?? "—"} → {root.after} · {plural(root.changes, "change")}</span>
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          ))}</div>
         )}
         {!decidable && proposal.review && (
           <div className="flex flex-wrap gap-2">{proposal.review.roots.map((root) => (

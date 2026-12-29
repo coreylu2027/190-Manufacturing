@@ -181,6 +181,17 @@ class ReleasedAssembly:
         }
 
 
+@dataclass(frozen=True)
+class SyncRobot:
+    """One robot from the app's sync settings: its roots, and the prefixes that select their parts."""
+
+    name: str
+    prefixes: tuple[str, ...]
+    targets: tuple[OnshapeTarget, ...]
+    # Roots last synced before this are rebuilt even at an unchanged revision.
+    recheck_after: str = ""
+
+
 class DuplicatePartNumberError(RuntimeError):
     """A globally unique part number refers to different Onshape parts."""
 
@@ -1667,6 +1678,15 @@ class SupabaseClient:
     def root_state(self) -> list[dict]:
         return self.rpc("manufacturing_engineering_sync_state")
 
+    def sync_robots(self) -> list[dict]:
+        try:
+            return self.rpc("manufacturing_sync_robots")
+        except Exception as exc:
+            # Until the robot-sync-settings migration is applied, none are saved.
+            if getattr(getattr(exc, "response", None), "status_code", None) == 404:
+                return []
+            raise
+
     def attachment_state(self, part_numbers: list[str]) -> list[dict]:
         return self.rpc("manufacturing_engineering_file_state", p_part_numbers=part_numbers)
 
@@ -1828,8 +1848,60 @@ def sync_to_supabase(parts, requirements, warnings, source_rows, exports_by_part
         raise
 
 
+def select_sync_robots(rows: list[dict], selection: str) -> list[SyncRobot]:
+    """The saved robots a run covers: every one that is turned on, or those named by ID or name."""
+    wanted = [value.strip().casefold() for value in selection.split(",") if value.strip()]
+    if wanted == ["all"]:
+        if not rows:
+            return []
+        chosen = [row for row in rows if row["enabled"]]
+        if not chosen:
+            raise RuntimeError("Every robot in Admin > Onshape sync is turned off")
+    else:
+        chosen = [row for row in rows if {row["id"].casefold(), row["name"].casefold()} & set(wanted)]
+        known = {value.casefold() for row in chosen for value in (row["id"], row["name"])}
+        missing = [value for value in wanted if value not in known]
+        if missing:
+            raise RuntimeError("No robot in Admin > Onshape sync matches: " + ", ".join(missing))
+    return [
+        SyncRobot(
+            name=row["name"],
+            prefixes=tuple(row["prefixes"]),
+            targets=tuple(parse_onshape_doc_url(link) for link in row["links"]),
+            recheck_after=str(row.get("recheckAfter") or ""),
+        )
+        for row in chosen
+    ]
+
+
+def synced_before(last_synced_at, recheck_after: str) -> bool:
+    if not last_synced_at:
+        return True
+    return datetime.fromisoformat(str(last_synced_at)) < datetime.fromisoformat(recheck_after)
+
+
+def require_matching_parts(items: list[dict], prefixes: list[str]) -> None:
+    """Refuse a root whose parts all fall outside its prefixes.
+
+    Syncing it would propose removing whatever the shop has for that root and
+    record its revision as current, hiding a mistyped prefix.
+    """
+    numbers = sorted({
+        str(row.get("partNumber") or "").strip()
+        for row in items
+        if str(row.get("partNumber") or "").strip().upper() not in ("", "N/A") and not is_assembly_row(row)
+    })
+    if not numbers or not prefixes or any(number.startswith(tuple(prefixes)) for number in numbers):
+        return
+    raise RuntimeError(
+        f"None of its {len(numbers)} part numbers start with {' or '.join(prefixes)} "
+        f"(for example, {', '.join(numbers[:3])}). Check the robot's part-number prefixes"
+    )
+
+
 def stale_root_revisions(
-    released_roots: list[ReleasedAssembly], discovery_master: str = "", *, sync_cad_files: bool = False
+    released_roots: list[ReleasedAssembly], discovery_master: str = "", *, sync_cad_files: bool = False,
+    recheck_after: dict[str, str] | None = None,
 ) -> tuple[set[str], bool]:
     """Return stale normalized root numbers and discovery-membership status."""
     rows = SupabaseClient.from_env().root_state()
@@ -1856,6 +1928,10 @@ def stale_root_revisions(
             != SYNC_SCHEMA_VERSION
             or (discovery_master and current.get("Discovery Master") != discovery_master)
             or (sync_cad_files and not current.get("CAD Synced"))
+            or (
+                (recheck_after or {}).get(root_number)
+                and synced_before(current.get("Last Synced At"), recheck_after[root_number])
+            )
         ):
             stale.add(root_number)
 
@@ -2073,10 +2149,16 @@ def run_sync(
     sync_cots: bool = False,
     stage_for_review: bool = False,
     review_label: str = "",
+    robots: list[SyncRobot] | None = None,
 ) -> dict:
+    """Sync the given targets with one set of prefixes, or each robot's targets with its own."""
     if output_json and not dry_run:
         raise ValueError("--output-json is only available with --dry-run")
+    if robots:
+        target = [root for robot in robots for root in robot.targets]
     targets = target if isinstance(target, list) else [target]
+    robot_by_target = {root: robot for robot in robots or [] for root in robot.targets}
+    robot_by_root: dict[str, SyncRobot] = {}
     if not targets:
         raise ValueError("At least one manufacturing-root assembly URL is required")
 
@@ -2133,6 +2215,8 @@ def run_sync(
                 warning_items.append(warning)
                 print(f"WARNING: {warning}", flush=True)
                 continue
+            if root_target in robot_by_target:
+                robot_by_root[normalized_part_number(released.part_number)] = robot_by_target[root_target]
             root_sources.append(
                 (
                     OnshapeDocumentReference(
@@ -2172,6 +2256,7 @@ def run_sync(
             [released for _, released in resolved_root_sources],
             discovery_master_url,
             sync_cad_files=sync_cad_files,
+            recheck_after={root: robot.recheck_after for root, robot in robot_by_root.items()},
         )
         if force_refresh:
             stale_roots = set(resolved_root_numbers)
@@ -2189,8 +2274,17 @@ def run_sync(
             return result
         root_sources = [source for source in resolved_root_sources
                         if normalized_part_number(source[1].part_number) in stale_roots]
+        covered = {normalized_part_number(released.part_number) for _, released in root_sources}
+        review_robots = [
+            {"name": robot.name, "roots": sorted(
+                released.part_number for _, released in root_sources
+                if robot_by_root.get(normalized_part_number(released.part_number)) is robot)}
+            for robot in robots or []
+            if any(robot_by_root.get(root) is robot for root in covered)
+        ]
         review_details = {
-            "label": review_label,
+            "label": ", ".join(robot["name"] for robot in review_robots) or review_label,
+            "robots": review_robots,
             "force_refresh": force_refresh,
             "sync_cad_files": sync_cad_files,
             "roots_checked": len(resolved_root_sources),
@@ -2218,25 +2312,28 @@ def run_sync(
             )
         seen_roots.add(source_root)
 
+        root_robot = robot_by_root.get(normalized_part_number(source_root))
+        root_prefixes = list(root_robot.prefixes) if root_robot else prefixes
         try:
             released_target = released.bom_target(root_reference.base_url)
             raw_items = fetch_bom(released_target)
+            require_matching_parts(raw_items, root_prefixes)
             raw_items = hydrate_operation_properties(
                 raw_items,
-                prefixes,
+                root_prefixes,
                 root_reference.base_url,
                 bulk_part_metadata_cache,
                 single_part_metadata_cache,
             )
             source_document_names, document_warnings = source_document_names_for_rows(
                 raw_items,
-                prefixes,
+                root_prefixes,
                 root_reference.base_url,
                 document_metadata_cache,
             )
             root_parts, root_requirements, root_warnings = build_records(
                 raw_items,
-                prefixes,
+                root_prefixes,
                 source_root=source_root,
                 source_revision=released.revision,
                 source_document_names=source_document_names,
@@ -2244,7 +2341,7 @@ def run_sync(
             )
             drawing_urls, drawing_warnings = drawing_urls_for_parts(
                 raw_items,
-                prefixes,
+                root_prefixes,
                 root_reference.base_url,
                 [
                     OnshapeDocumentReference(
@@ -2266,7 +2363,7 @@ def run_sync(
                     root_parts,
                     raw_items,
                     drawing_urls,
-                    prefixes,
+                    root_prefixes,
                     root_reference.base_url,
                 )
         except DuplicatePartNumberError:
@@ -2423,7 +2520,7 @@ def run_sync(
             },
             "warnings": warnings,
         }
-        print("DRY RUN: no Supabase API calls were made")
+        print("DRY RUN: nothing was written to Supabase")
         if output_json:
             destination = Path(output_json)
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -2484,7 +2581,7 @@ def main(argv: list[str] | None = None) -> int:
         "--dry-run",
         action="store_true",
         default=environment_flag("DRY_RUN"),
-        help="resolve the released BOM and build records without calling Supabase",
+        help="resolve the released BOM and build records without writing to Supabase",
     )
     parser.add_argument(
         "--force-refresh",
@@ -2507,7 +2604,19 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     use_subassembly_list = environment_flag("USE_SUBASSEMBLY_LIST")
-    if use_subassembly_list:
+    # Robots saved in the app replace the list and prefixes below. A dry run reads
+    # them too, so that it checks what a real run would sync.
+    selection = os.environ.get("SYNC_ROBOTS", "").strip()
+    robots = (
+        select_sync_robots(SupabaseClient.from_env().sync_robots(), selection)
+        if use_subassembly_list and selection
+        else []
+    )
+    if robots:
+        print("Robots: " + "; ".join(
+            f"{robot.name} ({', '.join(robot.prefixes)}; {len(robot.targets)} assemblies)" for robot in robots))
+        sync_targets = [root for robot in robots for root in robot.targets]
+    elif use_subassembly_list:
         sync_targets = parse_onshape_doc_urls(
             require_env("ONSHAPE_SUBASSEMBLY_URLS")
         )
@@ -2539,6 +2648,7 @@ def main(argv: list[str] | None = None) -> int:
             sync_cots=environment_flag("SYNC_COTS_PARTS"),
             stage_for_review=args.stage_for_review,
             review_label=os.environ.get("SYNC_LABEL", "").strip(),
+            robots=robots,
         )
         if client and result.get("skipped"):
             client.finish_run(run_id, "partial" if result.get("warnings") else "success", result)

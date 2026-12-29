@@ -37,6 +37,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   TriangleAlert,
+  UserPlus,
   Wrench,
   XCircle,
   type LucideIcon,
@@ -47,6 +48,7 @@ import { toast } from "sonner";
 
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { AdminDashboard } from "@/components/admin-dashboard";
+import { AssignWorkDialog, type AssignTarget } from "@/components/assign-work";
 import { EngineeringSyncReview } from "@/components/engineering-sync-review";
 import { DocumentProgressPanel } from "@/components/document-progress";
 import { ExpandableText } from "@/components/expandable-text";
@@ -878,6 +880,8 @@ export function ManufacturingDashboard({ workspaceView }: { workspaceView: Works
   const [camProgramPath, setCamProgramPath] = useState("");
   const [camNotes, setCamNotes] = useState("");
   const [stealDialogOpen, setStealDialogOpen] = useState(false);
+  const [assignDialogOpen, setAssignDialogOpen] = useState(false);
+  const [assignTargets, setAssignTargets] = useState<AssignTarget[]>([]);
   const [profileOpen, setProfileOpen] = useState(false);
   const [firstName, setFirstName] = useState("");
   const [lastInitial, setLastInitial] = useState("");
@@ -1208,6 +1212,7 @@ export function ManufacturingDashboard({ workspaceView }: { workspaceView: Works
     const { claimed } = allocationForUser(operation, user);
     return claimed > 0 ? [{ operation, quantity: claimed }] : [];
   });
+  const selectedAssignable = isAdmin ? selectedBulkOperations.filter(isOperationClaimable) : [];
   // One file per production requirement, since its operations share the part's files.
   const selectedFileOperations = (hasFile: (operation: ManufacturingOperation) => boolean) => {
     const seen = new Set<number>();
@@ -1347,6 +1352,15 @@ export function ManufacturingDashboard({ workspaceView }: { workspaceView: Works
   const requestSteal = () => {
     if (!ensureShopName()) return;
     setStealDialogOpen(true);
+  };
+  const openAssign = (work: ManufacturingOperation[]) => {
+    setAssignTargets(work.map((operation) => ({
+      id: operation.id,
+      partNumber: operation.partNumber,
+      label: operation.workType === "CAM" ? operationLabel(operation) : `${operation.operationNumber} · ${operation.machine}`,
+      quantity: operation.availableQuantity,
+    })));
+    setAssignDialogOpen(true);
   };
   const requestBulkAction = () => {
     if (bulkItems.length === 0 || !bulkAction) return;
@@ -1543,6 +1557,11 @@ export function ManufacturingDashboard({ workspaceView }: { workspaceView: Works
                       setBulkMoveLocation(null);
                       setBulkLocationDialogOpen(true);
                     }}><MapPin /> Bulk set location{selectedLocationRequirementCount > 0 ? ` (${selectedLocationRequirementCount})` : ""}</DropdownMenuItem>
+                    {isAdmin && (
+                      <DropdownMenuItem disabled={selectedAssignable.length === 0} onClick={() => openAssign(selectedAssignable)}>
+                        <UserPlus /> Bulk assign{selectedAssignable.length > 0 ? ` (${selectedAssignable.length})` : ""}
+                      </DropdownMenuItem>
+                    )}
                     <DropdownMenuItem
                       disabled={selectedReleaseItems.length === 0}
                       onClick={() => setBulkReleaseDialogOpen(true)}
@@ -1777,6 +1796,7 @@ export function ManufacturingDashboard({ workspaceView }: { workspaceView: Works
 
               <SheetFooter className="sticky bottom-0 border-t bg-card/95 p-4 backdrop-blur">
                 {["Ready", "In Progress"].includes(selected.status) && selected.availableQuantity > 0 && <Button size="lg" className="h-11" onClick={() => requestQuantityAction("claim", selected.availableQuantity)} disabled={mutation.isPending || !workAllowed(selected)}>{mutation.isPending ? <LoaderCircle className="animate-spin" /> : <CircleDot />} {selected.workType === "CAM" ? "Claim CAM task" : `Claim ${selected.availableQuantity === 1 ? "part" : "parts"}`}</Button>}
+                {isAdmin && isOperationClaimable(selected) && <Button variant="outline" onClick={() => openAssign([selected])} disabled={mutation.isPending}><UserPlus /> Assign to someone</Button>}
                 {isOperationStealable(selected, user) && <Button size="lg" variant="destructive" className="h-11" onClick={requestSteal} disabled={mutation.isPending || !workAllowed(selected)}><TriangleAlert /> Steal {selected.workType === "CAM" ? "CAM task" : "production requirement"}</Button>}
                 {selectedAllocation.claimed > 0 && <Button size="lg" className="h-11 bg-emerald-600 hover:bg-emerald-700" onClick={() => requestQuantityAction("complete", selectedAllocation.claimed)} disabled={mutation.isPending || !workAllowed(selected)}>{mutation.isPending ? <LoaderCircle className="animate-spin" /> : <Check />} Mark complete</Button>}
                 {isPrintingOperation(selected) && selectedOtherClaimants.length > 0 && <Button size="lg" className="h-11 bg-emerald-600 hover:bg-emerald-700" onClick={() => requestQuantityAction("complete", selected.claimedQuantity, true)} disabled={mutation.isPending || !workAllowed(selected)}><Check /> Complete all claimed prints</Button>}
@@ -1893,6 +1913,14 @@ export function ManufacturingDashboard({ workspaceView }: { workspaceView: Works
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <AssignWorkDialog
+        open={assignDialogOpen}
+        onOpenChange={setAssignDialogOpen}
+        work="operations"
+        targets={assignTargets}
+        onAssigned={(assigned) => setBulkSelectedIds((ids) => ids.filter((id) => !assigned.includes(id)))}
+      />
 
       <Dialog open={bulkReleaseDialogOpen} onOpenChange={(open) => { if (!bulkReleaseMutation.isPending) setBulkReleaseDialogOpen(open); }}>
         <DialogContent>

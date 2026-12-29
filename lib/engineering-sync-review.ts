@@ -42,6 +42,8 @@ export interface SyncSourceRevision {
   view_ref?: string;
 }
 
+export interface SyncReviewRobot { name: string; roots: string[] }
+
 export interface SyncProposalSummary {
   id: string;
   status: SyncProposalStatus;
@@ -50,6 +52,8 @@ export interface SyncProposalSummary {
   runUrl: string | null;
   details: {
     label?: string;
+    /** The robots from the sync settings, with the roots each one contributed. */
+    robots?: SyncReviewRobot[];
     force_refresh?: boolean;
     sync_cad_files?: boolean;
     roots_checked?: number;
@@ -230,6 +234,13 @@ export interface SyncReview {
   bookkeeping: number;
   partial: boolean;
   allowsMembershipOnly: boolean;
+}
+
+/** Roots under the robot they were synced for. Roots of no saved robot come last, without a name. */
+export function groupSyncRoots(roots: SyncRootSummary[], robots: SyncReviewRobot[] = []) {
+  const named = robots.map(({ name, roots: numbers }) => ({ name: name as string | null, roots: roots.filter(({ root }) => numbers.includes(root)) }));
+  const rest = roots.filter(({ root }) => !robots.some((robot) => robot.roots.includes(root)));
+  return [...named, { name: null, roots: rest }].filter((group) => group.roots.length > 0);
 }
 
 /** The review no longer matches the proposal, or the requested decision can't apply to it. */

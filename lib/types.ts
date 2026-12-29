@@ -236,6 +236,12 @@ export interface AppNotification {
   createdAt: string;
 }
 
+/** Someone an administrator can assign work to. */
+export interface Assignee {
+  id: string;
+  name: string;
+}
+
 export interface AdminUserSummary {
   id: string;
   email: string;

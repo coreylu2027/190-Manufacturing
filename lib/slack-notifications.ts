@@ -41,6 +41,7 @@ export function scheduleOperationQuantityEvent(
   actorName: string,
   quantity: number,
   context: SlackPartContext & StatusChange & { operationNumber: string; workType: OperationWorkType; machine: string },
+  assignedTo?: string,
 ) {
   scheduleSlackManufacturingEvent({
     type: OPERATION_EVENTS[action],
@@ -50,6 +51,7 @@ export function scheduleOperationQuantityEvent(
     workType: context.workType,
     machine: context.machine,
     quantity,
+    assignedTo,
     becameReadyForQc: became(context, "Ready for QC"),
     postQcWorkReady: context.postQcWorkReady,
     becameComplete: became(context, "Complete"),
@@ -68,6 +70,7 @@ export function scheduleFinishingEvent(
   action: FabricationAction,
   actorName: string,
   context: SlackPartContext & StatusChange & { color: string; quantity: number },
+  assignedTo?: string,
 ) {
   scheduleSlackManufacturingEvent({
     type: FINISHING_EVENTS[action],
@@ -75,6 +78,7 @@ export function scheduleFinishingEvent(
     ...partContext(context),
     color: context.color,
     quantity: context.quantity,
+    assignedTo,
     postQcWorkReady: context.postQcWorkReady,
     becameComplete: became(context, "Complete"),
   });

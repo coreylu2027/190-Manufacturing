@@ -64,6 +64,7 @@ export interface HistoryEntry {
 const REVIEW_PAIRING_MS = 2 * 60_000;
 const ACTION_TITLES: Record<string, string> = {
   claim: "Claimed work", release: "Released work", complete: "Completed work", undo_complete: "Undid completed work",
+  assign: "Assigned work", finishing_assign: "Assigned finishing",
   steal: "Took over a claim", patch_operation: "Updated an operation", cam_handoff: "Updated the CAM handoff",
   finishing_claim: "Claimed finishing", finishing_release: "Released finishing", finishing_complete: "Completed finishing",
   finishing_undo_complete: "Reopened finishing", finishing_steal: "Took over finishing",
@@ -87,6 +88,19 @@ function operationLabel(row: HistoryRow) {
   return row.workType === "CAM" ? `CAM for ${operation}` : `${operation} · ${row.machine ?? "Unassigned"}`;
 }
 
+/** Who gained claimed work in this write, from the quantity ledger before and after it. */
+function assigneeName(row: HistoryRow) {
+  const ledger = (value: unknown): { userId: string; name: string; claimed: number }[] => {
+    try {
+      const entries = JSON.parse(String(value || "[]"));
+      return Array.isArray(entries) ? entries : [];
+    } catch { return []; }
+  };
+  const [before, after] = row.changes.quantity_ledger ?? [];
+  const previous = new Map(ledger(before).map((entry) => [entry.userId, count(entry.claimed)]));
+  return ledger(after).find((entry) => count(entry.claimed) > (previous.get(entry.userId) ?? 0))?.name ?? "someone";
+}
+
 function operationLines(row: HistoryRow, action: string): string[] {
   const label = operationLabel(row);
   if (row.created) return [`Added ${label}`];
@@ -101,6 +115,7 @@ function operationLines(row: HistoryRow, action: string): string[] {
   else if (completed < 0) lines.push(action === "qc_review" ? `Sent ${parts(-completed)} on ${label} back for rework`
     : cam ? `Reopened ${label}` : `Undid ${parts(-completed)} completed on ${label}`);
   else if (action === "steal") lines.push(`Took over the claim on ${label}`);
+  else if (action === "assign" && claimed > 0) lines.push(`Assigned ${cam ? label : `${parts(claimed)} on ${label}`} to ${assigneeName(row)}`);
   else if (claimed > 0) lines.push(cam ? `Claimed ${label}` : `Claimed ${parts(claimed)} on ${label}`);
   else if (claimed < 0) lines.push(cam ? `Released ${label}` : `Released ${parts(-claimed)} on ${label}`);
   if ("cam_program_path" in changes || "cam_notes" in changes) lines.push(`Updated the CAM program or notes for ${row.operationNumber ?? "the operation"}`);
@@ -123,7 +138,8 @@ function requirementLines(row: HistoryRow, corrections: HistoryCorrection[]): st
   return lines;
 }
 
-function finishingLine(action: string) {
+function finishingLine(row: HistoryRow, action: string) {
+  if (action === "finishing_assign") return `Assigned finishing to ${display(row.changes.machinist?.[1])}`;
   return {
     finishing_claim: "Claimed finishing", finishing_release: "Released finishing", finishing_complete: "Completed finishing",
     finishing_undo_complete: "Reopened finishing", finishing_steal: "Took over finishing", steal: "Took over finishing",
@@ -191,7 +207,7 @@ export function buildRequirementHistory(payload: RequirementHistoryPayload): His
       ...write.corrections.map(correctionLine),
       ...write.rows.flatMap((row) => row.entity === "operations" ? operationLines(row, write.action)
         : row.entity === "requirements" ? requirementLines(row, write.corrections)
-          : row.entity === "finishing" ? [finishingLine(write.action) ?? ""].filter(Boolean) : []),
+          : row.entity === "finishing" ? [finishingLine(row, write.action) ?? ""].filter(Boolean) : []),
     ].filter((line, index, all) => all.indexOf(line) === index);
     const reason = write.corrections.find((correction) => correction.reason?.trim())?.reason?.trim();
     const grouped = write.action === "engineering_override" || write.action === "attachment_override";

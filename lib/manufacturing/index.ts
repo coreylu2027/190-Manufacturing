@@ -18,6 +18,9 @@ export const setRobot: Writer["setRobot"] = async (...args) => writer().setRobot
 export const readEngineeringOverrideState: Writer["readEngineeringOverrideState"] = async (...args) => writer().readEngineeringOverrideState(...args);
 export const readRequirementHistory: Writer["readRequirementHistory"] = async (...args) => writer().readRequirementHistory(...args);
 export const readEngineeringCorrections: Writer["readEngineeringCorrections"] = async () => writer().readEngineeringCorrections();
+export const listSyncRobots: Writer["listSyncRobots"] = async (...args) => writer().listSyncRobots(...args);
+export const saveSyncRobot: Writer["saveSyncRobot"] = async (...args) => writer().saveSyncRobot(...args);
+export const deleteSyncRobot: Writer["deleteSyncRobot"] = async (...args) => writer().deleteSyncRobot(...args);
 export const listEngineeringSyncProposals: Writer["listEngineeringSyncProposals"] = async (...args) => writer().listEngineeringSyncProposals(...args);
 export const readEngineeringSyncReviewState: Writer["readEngineeringSyncReviewState"] = async (...args) => writer().readEngineeringSyncReviewState(...args);
 export const decideEngineeringSync: Writer["decideEngineeringSync"] = async (...args) => writer().decideEngineeringSync(...args);
@@ -25,6 +28,8 @@ export const applyEngineeringOverrides: Writer["applyEngineeringOverrides"] = as
 export const setAttachmentOverride: Writer["setAttachmentOverride"] = async (...args) => writer().setAttachmentOverride(...args);
 export const applyQuantityAction: Writer["applyQuantityAction"] = async (...args) => writer().applyQuantityAction(...args);
 export const applyQuantityActions: Writer["applyQuantityActions"] = async (...args) => writer().applyQuantityActions(...args);
+export const assignOperations: Writer["assignOperations"] = async (...args) => writer().assignOperations(...args);
+export const assignFabricationJobs: Writer["assignFabricationJobs"] = async (...args) => writer().assignFabricationJobs(...args);
 export const stealOperationClaim: Writer["stealOperationClaim"] = async (...args) => writer().stealOperationClaim(...args);
 export const patchOperation: Writer["patchOperation"] = async (...args) => writer().patchOperation(...args);
 export const updateCamHandoff: Writer["updateCamHandoff"] = async (...args) => writer().updateCamHandoff(...args);

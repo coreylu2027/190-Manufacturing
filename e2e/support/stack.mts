@@ -93,7 +93,7 @@ export function ensureStack() {
 /**
  * The app's environment under test. Next.js never overrides variables that are
  * already set, so the blanks keep a developer's .env.local from sending test
- * activity to the team's Slack or email.
+ * activity to the team's Slack or email, or starting a real Onshape sync.
  */
 export function appEnv(): Record<string, string> {
   const { url, publishableKey, secretKey } = stackEnv();
@@ -101,5 +101,6 @@ export function appEnv(): Record<string, string> {
     NEXT_PUBLIC_SUPABASE_URL: url, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: publishableKey, NEXT_PUBLIC_SUPABASE_ANON_KEY: "",
     SUPABASE_SECRET_KEY: secretKey, SUPABASE_SERVICE_ROLE_KEY: "", NEXT_PUBLIC_APP_URL: APP_URL, INITIAL_ADMIN_EMAILS: "",
     SLACK_WEBHOOK_URL: "", RESEND_API_KEY: "", NOTIFICATION_EMAIL_FROM: "", NOTIFICATION_WEBHOOK_SECRET: "",
+    GITHUB_SYNC_TOKEN: "",
   };
 }

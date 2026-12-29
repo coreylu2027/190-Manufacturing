@@ -77,3 +77,17 @@ test("locations, notes, and obsoletion get their own wording", () => {
     ["Moved to Shelf 2", "location"], ["Production notes: “Deburr the edges”", "note"], ["Marked obsolete", "status"],
   ]);
 });
+
+test("assignments name the assignee and credit the administrator", () => {
+  const ledger = (...entries: [string, string, number][]) => JSON.stringify(entries.map(([userId, name, claimed]) => ({ userId, name, claimed, completed: 0 })));
+  const entries = buildRequirementHistory(payload({ writes: [
+    write("assign", "2026-09-20T12:00:00Z", [op({ claimed_quantity: [1, 3], quantity_ledger: [ledger(["a", "Sam M.", 1]), ledger(["a", "Sam M.", 1], ["b", "Riley R.", 2])] })], { actor: "Alex A." }),
+    write("assign", "2026-09-20T11:00:00Z", [op({ claimed_quantity: [0, 1], quantity_ledger: ["", ledger(["b", "Riley R.", 1])] }, { workType: "CAM" })], { actor: "Alex A." }),
+    write("finishing_assign", "2026-09-20T10:00:00Z", [{ ...op({ machinist: ["", "Riley R."] }), entity: "finishing" }], { actor: "Alex A." }),
+  ] }));
+  assert.deepEqual(entries.map((entry) => [entry.title, entry.actor]), [
+    ["Assigned 2 parts on OP1 · Haas CNC to Riley R.", "Alex A."],
+    ["Assigned CAM for OP1 to Riley R.", "Alex A."],
+    ["Assigned finishing to Riley R.", "Alex A."],
+  ]);
+});

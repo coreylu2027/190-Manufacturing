@@ -67,6 +67,8 @@ export const SCHEMA_ORDER = [
   "migrations/202611230001_engineering_sync_identity",
   "migrations/202611230002_review_and_shop_names",
   "migrations/202612210001_robot_visibility",
+  "migrations/202612220001_admin_assignments",
+  "migrations/202612220002_robot_sync_settings",
 ];
 
 export async function createDatabase(setup: string) {

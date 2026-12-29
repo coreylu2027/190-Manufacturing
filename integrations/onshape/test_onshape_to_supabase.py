@@ -2190,5 +2190,113 @@ class StagedReviewTests(unittest.TestCase):
         self.assertFalse(run.call_args.kwargs["stage_for_review"])
 
 
+class RobotSettingsTests(unittest.TestCase):
+    """Robots saved in the app: several at once, each with its own assemblies and prefixes."""
+
+    ENV = {"USE_SUBASSEMBLY_LIST": "true", "SYNC_ROBOTS": "all", "PARTNUMBER_PREFIXES": "P-FALLBACK",
+           "ONSHAPE_SUBASSEMBLY_URLS": MODULE.onshape_target_url(target())}
+
+    def row(self, name, digit, **overrides):
+        return {"id": f"id-{digit}", "name": name, "prefixes": [f"P-{digit}"], "enabled": True,
+                "links": [MODULE.onshape_target_url(replace(target(), did=digit * 24))],
+                "recheckAfter": "2026-12-22T17:00:00.5+00:00", **overrides}
+
+    def run_main(self, rows, selection="all", argv=()):
+        client = Mock()
+        client.sync_robots.return_value = rows
+        client.begin_run.return_value = "fixture"
+        with patch.dict(os.environ, {**self.ENV, "SYNC_ROBOTS": selection}, clear=True), patch.object(
+            MODULE.SupabaseClient, "from_env", return_value=client
+        ), patch.object(MODULE, "run_sync", return_value={"status": "success"}) as run:
+            MODULE.main(list(argv))
+        return client, run
+
+    def test_main_covers_every_robot_that_is_on_or_the_ones_named(self):
+        rows = [self.row("Old", "1"), self.row("New", "2"), self.row("Parked", "3", enabled=False)]
+        for selection, expected in (("all", ["Old", "New"]), ("id-2", ["New"]), ("new, Parked", ["New", "Parked"])):
+            with self.subTest(selection=selection):
+                _, run = self.run_main(rows, selection)
+                self.assertEqual([robot.name for robot in run.call_args.kwargs["robots"]], expected)
+        self.assertEqual(run.call_args.kwargs["robots"][0].prefixes, ("P-2",))
+        for selection, message in (("Missing", "matches: missing"), ("id-2,Missing", "matches: missing")):
+            with self.assertRaisesRegex(RuntimeError, message):
+                self.run_main(rows, selection)
+        with self.assertRaisesRegex(RuntimeError, "turned off"):
+            self.run_main(rows[2:])
+
+    def test_a_dry_run_reads_the_settings_and_records_nothing(self):
+        client, run = self.run_main([self.row("New", "2")], argv=["--dry-run"])
+        self.assertEqual([robot.name for robot in run.call_args.kwargs["robots"]], ["New"])
+        self.assertEqual([call[0] for call in client.method_calls], ["sync_robots"])
+
+    def test_variables_are_used_only_while_no_robot_is_saved(self):
+        _, run = self.run_main([])
+        self.assertEqual((run.call_args.args[0][0].did, run.call_args.args[1]), (DID, ["P-FALLBACK"]))
+        self.assertEqual(run.call_args.kwargs["robots"], [])
+
+    def test_a_missing_settings_function_reads_as_no_robots_and_other_failures_stop_the_run(self):
+        client = MODULE.SupabaseClient.__new__(MODULE.SupabaseClient)
+        for status, expected in ((404, []), (500, None)):
+            error = RuntimeError("HTTP error")
+            error.response = types.SimpleNamespace(status_code=status)
+            with patch.object(MODULE.SupabaseClient, "rpc", side_effect=error):
+                if expected is None:
+                    self.assertRaises(RuntimeError, client.sync_robots)
+                else:
+                    self.assertEqual(client.sync_robots(), expected)
+
+    def sync(self, bom, *, state=(), prefixes=(("P-1",), ("P-2",)), dry_run=False):
+        """Runs two robots, Old at A-ONE and New at A-TWO, over the given BOM part numbers."""
+        released = MODULE.released_assembly_from_revision(revision("B", VID_B, partNumber="A-ONE"))
+        robots = [
+            MODULE.SyncRobot(name, prefixes[index], (replace(target(), did=str(index + 1) * 24),), "2026-12-22T17:00:00.5+00:00")
+            for index, name in enumerate(("Old", "New"))
+        ]
+        client = Mock()
+        client.root_state.return_value = [
+            {"Assembly Number": number, "Latest Released Revision": "B", "Sync Schema Version": MODULE.SYNC_SCHEMA_VERSION,
+             "Last Synced At": synced} for number, synced in state
+        ]
+        rows = [[{"partNumber": number, "name": number, "quantity": 1, "revision": "A"} for number in numbers] for numbers in bom]
+        with patch.object(
+            MODULE, "resolve_latest_released_assembly", side_effect=[released, replace(released, part_number="A-TWO")]
+        ), patch.object(MODULE.SupabaseClient, "from_env", return_value=client), patch.object(
+            MODULE, "fetch_bom", side_effect=rows
+        ), patch.object(MODULE, "hydrate_operation_properties", side_effect=lambda rows, *_: rows), patch.object(
+            MODULE, "source_document_names_for_rows", return_value=({}, [])
+        ), patch.object(MODULE, "drawing_urls_for_parts", return_value=({}, [])), patch.object(
+            MODULE, "sync_to_supabase", return_value={"status": "staged"}
+        ) as sync:
+            MODULE.run_sync([], [], robots=robots, stage_for_review=True, review_label="Fallback")
+        return sync.call_args
+
+    def test_each_robot_keeps_only_parts_with_its_own_prefixes(self):
+        call = self.sync([["P-1-A", "P-2-A"], ["P-1-B", "P-2-B"]])
+        self.assertEqual([(row["Source Root"], row["part_number"]) for row in call.args[1]], [("A-ONE", "P-1-A"), ("A-TWO", "P-2-B")])
+        details = call.kwargs["review_details"]
+        self.assertEqual(details["label"], "Old, New")
+        self.assertEqual(details["robots"], [{"name": "Old", "roots": ["A-ONE"]}, {"name": "New", "roots": ["A-TWO"]}])
+
+    def test_a_new_robot_can_reuse_an_old_robots_parts(self):
+        call = self.sync([["P-1-A"], ["P-1-A", "P-2-B"]], prefixes=(("P-1",), ("P-2", "P-1")))
+        self.assertEqual([(row["Source Root"], row["part_number"]) for row in call.args[1]],
+                         [("A-ONE", "P-1-A"), ("A-TWO", "P-1-A"), ("A-TWO", "P-2-B")])
+
+    def test_only_roots_synced_before_a_settings_change_are_read_again(self):
+        call = self.sync([["P-2-B"]], state=(("A-ONE", "2026-12-22T17:00:01+00:00"), ("A-TWO", "2026-12-22T16:59:59.123456+00:00")))
+        self.assertEqual(call.kwargs["synced_roots"], {"A-TWO"})
+        self.assertEqual(call.kwargs["review_details"]["robots"], [{"name": "New", "roots": ["A-TWO"]}])
+
+    def test_a_root_with_no_matching_parts_is_skipped_with_a_warning(self):
+        call = self.sync([["P-1-A"], ["P-9-B", "P-9-A", "N/A", "A-90"]])
+        self.assertEqual(call.kwargs["synced_roots"], {"A-ONE"})
+        warning = next(item for item in call.args[2] if "A-TWO" in item)
+        self.assertIn("None of its 2 part numbers start with P-2 (for example, P-9-A, P-9-B)", warning)
+        self.assertIn("left unchanged", warning)
+        with self.assertRaisesRegex(RuntimeError, "No manufacturing roots could be synced"):
+            self.sync([["P-9-A"], ["P-9-B"]])
+
+
+
 if __name__ == "__main__":
     unittest.main()
