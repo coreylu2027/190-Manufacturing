@@ -46,7 +46,7 @@
     "eslint": "^9",
     "eslint-config-next": "16.3.4",
     "occt-import-js": "0.0.23",
-    "supabase": "^2.118.0",
+    "supabase": "^3.8.0",
     "tailwindcss": "^4",
     "three": "0.183.2",
     "typescript": "^5"
