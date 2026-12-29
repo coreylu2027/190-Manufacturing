@@ -6,9 +6,10 @@ on:
       - 'integrations/onshape/**'
       - 'supabase/**'
       - 'lib/engineering-sync-review*'
+      - 'lib/onshape-sync-*'
       - 'lib/manufacturing/**'
       - 'scripts/manufacturing-migration/**'
-      - '.github/workflows/onshape-sync-*'
+      - '.github/workflows/onshape-sync*'
   workflow_dispatch:
 
 permissions:

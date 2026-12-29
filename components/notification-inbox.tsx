@@ -64,6 +64,15 @@ export function NotificationInbox({ userId }: { userId: string | null }) {
 
   useEffect(() => {
     if (!userId) return;
+    // An invalidation alone reuses a first read already in flight, which can be older than the
+    // change being handled, and that read would then overwrite it. Drop it and read again.
+    const refresh = async (update?: (existing: AppNotification[]) => AppNotification[]) => {
+      await queryClient.cancelQueries({ queryKey: ["notifications"] });
+      if (update) {
+        queryClient.setQueryData<NotificationsResponse>(["notifications"], (existing) => ({ notifications: update(existing?.notifications ?? []) }));
+      }
+      await queryClient.invalidateQueries({ queryKey: ["notifications"] });
+    };
     return joinAuthorizedChannel("Notification", (supabase) => supabase
       .channel(`notifications:${userId}`)
       .on(
@@ -77,25 +86,23 @@ export function NotificationInbox({ userId }: { userId: string | null }) {
         (payload) => {
           if (payload.eventType === "DELETE") return;
           if (payload.new.read_at) {
-            queryClient.setQueryData<NotificationsResponse>(["notifications"], (existing) =>
-              existing && { notifications: existing.notifications.filter((item) => item.id !== payload.new.id) });
+            void refresh((existing) => existing.filter((item) => item.id !== payload.new.id));
             return;
           }
           const notification = notificationFromRecord(payload.new);
           if (!notification) return;
-          queryClient.setQueryData<NotificationsResponse>(["notifications"], (existing) => {
-            if (existing?.notifications.some((item) => item.id === notification.id)) return existing;
-            return {
-              notifications: [...(existing?.notifications ?? []), notification]
-                .sort((left, right) => left.createdAt.localeCompare(right.createdAt)),
-            };
-          });
+          void refresh((existing) => existing.some((item) => item.id === notification.id) ? existing
+            : [...existing, notification].sort((left, right) => left.createdAt.localeCompare(right.createdAt)));
         },
-      ), {
-      onSubscribed: () => {
-        setRealtimeUserId(userId);
-        queryClient.invalidateQueries({ queryKey: ["notifications"] });
-      },
+      )
+      // Joining the channel comes first; row changes are delivered only from this message on.
+      // Until then the query keeps polling, and one read here covers the gap.
+      .on("system", {}, ({ extension, status }) => {
+        if (extension !== "postgres_changes") return;
+        setRealtimeUserId(status === "ok" ? userId : null);
+        if (status === "ok") void refresh();
+      }), {
+      onSubscribed: () => undefined,
       onDisconnected: () => setRealtimeUserId((connectedUserId) => connectedUserId === userId ? null : connectedUserId),
     });
   }, [queryClient, userId]);

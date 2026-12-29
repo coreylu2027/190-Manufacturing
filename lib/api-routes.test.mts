@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { z } from "zod";
 
+import * as assignments from "./assignments.ts";
 import * as bulkSelection from "./bulk-selection.ts";
 import { SyncReviewError } from "./engineering-sync-review.ts";
 import { HttpError } from "./http-error.ts";
 import { isUserId, ManufacturingWriteError } from "./manufacturing/write-adapter.ts";
 import * as profileName from "./profile-name.ts";
 import * as qualityControl from "./quality-control.ts";
+import * as syncRobots from "./sync-robots.ts";
 import { loadModule } from "./test-module-loader.mts";
 
 const nextServer = { NextResponse: { json: (body: unknown, options?: { status: number }) => ({ body, status: options?.status ?? 200 }) } };
@@ -37,6 +39,105 @@ function slack(events: Array<Record<string, unknown>>) {
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
 
 const admin = { id: "admin", name: "Alex A.", approved: true, role: "admin" };
+
+test("only approved admins can show, hide, or rename a robot", async () => {
+  let user: typeof admin | null = null;
+  const writes: unknown[][] = [];
+  const api = route("../app/api/admin/robots/route.ts", {
+    zod: { z },
+    "@/lib/api-route": apiRoute(async () => user),
+    "@/lib/manufacturing": { setRobot: async (...args: unknown[]) => { writes.push(args.slice(0, 2)); return { code: args[0] }; } },
+  });
+  const send = async (body: unknown) => (await api.PATCH(new Request("https://example.com/api/admin/robots", { method: "PATCH", body: JSON.stringify(body) }))).status;
+  assert.equal(await send({ code: "26C", hidden: true }), 401);
+  user = { ...admin, role: "machinist" };
+  assert.equal(await send({ code: "26C", hidden: true }), 403);
+  user = { ...admin, approved: false };
+  assert.equal(await send({ code: "26C", hidden: true }), 403);
+  user = admin;
+  for (const body of [{ code: "26C" }, { hidden: true }, { code: "26C", name: "  " }, { code: "26C", name: "x".repeat(61) }, { code: "26'C", hidden: true }]) {
+    assert.equal(await send(body), 400, JSON.stringify(body));
+  }
+  assert.deepEqual(writes, []);
+  assert.equal(await send({ code: "26C", hidden: true }), 200);
+  assert.equal(await send({ code: "190B-26", name: " Practice robot " }), 200);
+  assert.deepEqual(plain(writes), [["26C", { hidden: true }], ["190B-26", { name: "Practice robot" }]]);
+});
+
+test("only approved admins can manage and start Onshape syncs, one at a time", async () => {
+  const OLD = "11111111-1111-4111-8111-111111111111", NEW = "22222222-2222-4222-8222-222222222222", OFF = "33333333-3333-4333-8333-333333333333";
+  let user: typeof admin | null = null, run: unknown = null, robots = [{ id: OLD, enabled: true }, { id: NEW, enabled: true }, { id: OFF, enabled: false }];
+  const calls: unknown[][] = [];
+  const dependencies = {
+    zod: { z }, "@/lib/api-route": apiRoute(async () => user), "@/lib/http-error": { HttpError }, "@/lib/sync-robots": syncRobots,
+    "@/lib/manufacturing": {
+      listSyncRobots: async () => robots,
+      saveSyncRobot: async (...args: unknown[]) => { calls.push(["save", ...args.slice(0, 2)]); return { id: OLD }; },
+      deleteSyncRobot: async (id: string) => { calls.push(["delete", id]); return { id }; },
+    },
+    "@/lib/onshape-sync-runs": {
+      latestSyncRun: async () => { if (run instanceof Error) throw run; return run; },
+      startSyncRun: async (selected: unknown) => { calls.push(["start", selected]); },
+    },
+  };
+  const settings = route("../app/api/admin/sync-robots/route.ts", dependencies, { Error });
+  const runs = route("../app/api/admin/sync-robots/run/route.ts", dependencies);
+  const request = (method: string, body: unknown) => new Request("https://example.com/api/admin/sync-robots", { method, body: JSON.stringify(body) });
+  const saved = { id: null, name: "2027 V1", prefixes: "P-190B-27", links: "https://frc190.onshape.com/documents/a1/w/b1/e/c1", enabled: true };
+  const all = async () => [await settings.GET(), await settings.PUT(request("PUT", saved)), await settings.DELETE(request("DELETE", { id: OLD })),
+    await runs.POST(request("POST", { robot: "all" }))].map(({ status }) => status);
+
+  assert.deepEqual(await all(), [401, 401, 401, 401]);
+  user = { ...admin, role: "machinist" };
+  assert.deepEqual(await all(), [403, 403, 403, 403]);
+  user = { ...admin, approved: false };
+  assert.deepEqual(await all(), [403, 403, 403, 403]);
+  assert.deepEqual(calls, []);
+  user = admin;
+  assert.deepEqual(await all(), [200, 200, 200, 202]);
+  assert.deepEqual(plain(calls.splice(0)), [
+    ["save", null, { name: "2027 V1", prefixes: ["P-190B-27"], links: [saved.links], enabled: true }], ["delete", OLD], ["start", "all"]]);
+
+  assert.equal((await settings.PUT(request("PUT", { ...saved, links: "https://example.com" }))).status, 400);
+  assert.equal((await settings.PUT(request("PUT", { ...saved, id: "1" }))).status, 400);
+  assert.equal((await settings.DELETE(request("DELETE", {}))).status, 400);
+  const start = async (robot: unknown) => (await runs.POST(request("POST", { robot }))).status;
+  assert.equal(await start(NEW), 202);
+  assert.deepEqual(plain(calls.splice(0)), [["start", [NEW]]]);
+  assert.deepEqual([await start("everything"), await start(OFF), await start("44444444-4444-4444-8444-444444444444")], [400, 409, 409]);
+  run = { state: "active" };
+  assert.equal(await start("all"), 409);
+  run = null;
+  robots = [];
+  assert.equal(await start("all"), 409);
+  assert.deepEqual(calls, []);
+
+  run = new HttpError("Token expired", 502);
+  assert.deepEqual(plain(await settings.GET()), { status: 200, body: { robots: [], run: null, runProblem: "Token expired" } }, "settings load without GitHub");
+});
+
+test("the corrections report and alerts leave out hidden robots", async () => {
+  const cache = { getCurrentManufacturingSnapshot: async () => ({ snapshot: { hiddenRequirementIds: [20], hiddenPartIds: [3] } }) };
+  const corrections = route("../app/api/admin/engineering-corrections/route.ts", {
+    "@/lib/api-route": apiRoute(async () => admin), "@/lib/manufacturing/cache": cache,
+    "@/lib/manufacturing": { readEngineeringCorrections: async () => [
+      { requirement_id: 20, part_id: 4 }, { requirement_id: 21, part_id: 3 }, { requirement_id: null, part_id: 3 }, { requirement_id: null, part_id: 4 },
+    ] },
+  });
+  assert.deepEqual(plain((await corrections.GET()).body.corrections), [{ requirement_id: 21, part_id: 3 }, { requirement_id: null, part_id: 4 }]);
+
+  const alerts = [{ id: "a", data: { requirementId: 20 } }, { id: "b", data: { requirementId: 21 } }, { id: "c", data: { proposalId: "x" } }, { id: "d", data: null }];
+  const query = { select: () => query, eq: () => query, is: () => query, order: async () => ({ data: alerts, error: null }) };
+  const listed = async (snapshots: unknown) => {
+    const api = route("../app/api/notifications/route.ts", {
+      "@/lib/api-route": apiRoute(async () => admin), "@/lib/manufacturing/cache": snapshots,
+      "@/lib/supabase/admin": { createAdminClient: () => ({ from: () => query }) },
+    });
+    return plain((await api.GET()).body.notifications).map((alert: { id: string }) => alert.id).join("");
+  };
+  assert.equal(await listed(cache), "bcd");
+  assert.equal(await listed({ getCurrentManufacturingSnapshot: async () => { throw new Error("offline"); } }), "abcd");
+});
 
 test("only approved admins can hide requirements through the API", async () => {
   let user: { id: string; name: string; approved: boolean; role: string } | null = null;
@@ -514,4 +615,79 @@ test("operation and finishing file routes keep their messages and pass stored-fi
   assert.deepEqual(await preview("jobs", "3"), { status: 404, body: { error: "A 3D preview has not been generated for this part" } });
   failure = new Error("Storage offline");
   assert.deepEqual(await file("operations", "1"), { status: 502, body: { error: "Storage offline" } });
+});
+
+test("only approved admins can assign work, and the assignee gets one alert for the batch", async () => {
+  const riley = "00000000-0000-4000-8000-000000000191";
+  let user: typeof admin | null = null;
+  let profile: Record<string, unknown> | null = { id: riley, display_name: "Riley R.", approved: true };
+  let stored = true;
+  const events: Array<Record<string, unknown>> = [];
+  const alerts: Array<Record<string, unknown>> = [];
+  const writes: unknown[][] = [];
+  const context = (id: number, workType = "Manufacturing") => ({ requirementId: id + 10, partNumber: `P-${id}`, partName: "Fixture", assemblyNumber: "A-1",
+    operationNumber: "OP1", workType, machine: "Mill", color: "Black", quantity: 4, previousRequirementStatus: "Ready for Manufacturing", requirementStatus: "Manufacturing in Progress" });
+  const query = { select: () => query, eq: () => query,
+    order: async () => ({ data: [{ id: riley, display_name: "Riley R." }, { id: "x", display_name: "riley@example.com" }], error: null }),
+    maybeSingle: async () => ({ data: profile, error: null }) };
+  const api = route("../app/api/admin/assignments/route.ts", {
+    zod: { z },
+    "@/lib/api-route": apiRoute(async () => user),
+    "@/lib/assignments": assignments,
+    "@/lib/bulk-selection": bulkSelection,
+    "@/lib/manufacturing": {
+      assignOperations: async (...args: unknown[]) => {
+        writes.push(args);
+        return (args[0] as { id: number }[]).map(({ id }) => id === 9
+          ? { status: "rejected", reason: new Error("Only 0 part(s) remain available") }
+          : { status: "fulfilled", value: { notificationContext: context(id, id === 2 ? "CAM" : undefined) } });
+      },
+      assignFabricationJobs: async (...args: unknown[]) => { writes.push(args); return [{ status: "fulfilled", value: { notificationContext: context(30) } }]; },
+    },
+    "@/lib/notifications": { createNotification: async (input: Record<string, unknown>) => { alerts.push(input); return { stored, email: "skipped" }; } },
+    "@/lib/profile-name": profileName,
+    "@/lib/slack-notifications": slack(events),
+    "@/lib/supabase/admin": { createAdminClient: () => ({ from: () => query }) },
+  }, { console: { error: () => undefined } });
+  const send = (body: unknown) => api.POST(new Request("https://example.com/api/admin/assignments", { method: "POST", body: JSON.stringify(body) }));
+  const operations = (...ids: number[]) => ({ work: "operations", assigneeId: riley, items: ids.map((id) => ({ id, quantity: 1 })) });
+
+  assert.equal((await send(operations(1))).status, 401);
+  user = { ...admin, role: "machinist" };
+  assert.equal((await send(operations(1))).status, 403);
+  assert.equal((await api.GET()).status, 403);
+  user = admin;
+  assert.deepEqual(plain((await api.GET()).body.assignees), [{ id: riley, name: "Riley R." }]);
+  for (const body of [operations(), operations(1, 1), { ...operations(1), assigneeId: "riley" }, { work: "finishing", assigneeId: riley, items: [{ id: 1, quantity: 1 }] }]) {
+    assert.equal((await send(body)).status, 400, JSON.stringify(body));
+  }
+  const approved = profile;
+  for (const unavailable of [null, { ...approved, approved: false }, { ...approved, display_name: "riley" }]) {
+    profile = unavailable;
+    assert.equal((await send(operations(1))).status, 409);
+  }
+  profile = approved;
+  assert.deepEqual([writes.length, alerts.length], [0, 0]);
+
+  const bulk = await send(operations(1, 9, 2));
+  assert.deepEqual(plain(bulk.body.results), [{ ok: true, value: { notified: true } }, { ok: false, error: "Only 0 part(s) remain available" }, { ok: true, value: { notified: true } }]);
+  assert.deepEqual(plain(writes[0].slice(1)), [{ id: riley, name: "Riley R." }, { id: "admin", name: "Alex A." }]);
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0].recipientId, riley);
+  assert.equal(alerts[0].type, "production_requirement_assigned");
+  assert.equal(alerts[0].title, "You were assigned 2 jobs");
+  assert.match(String(alerts[0].message), /^Alex A\. assigned you 2 jobs: P-1 \(OP1 · Mill\), P-2 \(CAM for OP1\)\./);
+  assert.deepEqual(events.map((event) => [event.type, event.actorName, event.assignedTo]), Array(2).fill(["operation_claimed", "Alex A.", "Riley R."]));
+
+  // A failed alert is reported, but the committed assignment still succeeds.
+  stored = false;
+  const finishing = await send({ work: "finishing", assigneeId: riley, items: [{ id: 30 }] });
+  assert.deepEqual(plain(finishing), { status: 200, body: { results: [{ ok: true, value: { notified: false } }] } });
+  assert.match(String(alerts[1].message), /assigned you 4 parts of P-30 — Fixture \(Black finishing\)/);
+  assert.equal((alerts[1].data as { requirementId: number }).requirementId, 40);
+
+  // Nobody needs an alert about their own assignment.
+  user = { ...admin, id: riley };
+  assert.deepEqual(plain((await send(operations(1))).body.results), [{ ok: true, value: { notified: true } }]);
+  assert.equal(alerts.length, 2);
 });

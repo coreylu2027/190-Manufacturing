@@ -1,4 +1,5 @@
 "use client";
+import { AssignWorkDialog, type AssignTarget } from "@/components/assign-work";
 import { ObsoleteBadge, ObsoleteWarning } from "@/components/requirement-obsoletion";
 import { CopyPartNumber } from "@/components/copy-part-number";
 
@@ -21,6 +22,7 @@ import {
   Sparkles,
   Timer,
   TriangleAlert,
+  UserPlus,
   XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -40,7 +42,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ProductionRequirementNotes } from "@/components/production-requirement-notes";
 import { EngineeringOverrides } from "@/components/engineering-override-editor";
 import { StorageLocationEditor, StorageLocationSelect } from "@/components/storage-location-editor";
-import { BASE_ROW_SELECTION, DEFAULT_COL_DEF, isUserSelectionSource, partNumberColumn, SELECTION_COLUMN_DEF, syncGridSelection, workspaceGridTheme } from "@/components/workspace-grid";
+import { BASE_ROW_SELECTION, DEFAULT_COL_DEF, isUserSelectionSource, partNumberColumn, rowsSelectedAtEvent, SELECTION_COLUMN_DEF, syncGridSelection, workspaceGridTheme } from "@/components/workspace-grid";
 import { EmptyState, PartModelPreview, StatTiles, StatusBadge, StatusCell } from "@/components/workspace-ui";
 import { formatShortDateTime } from "@/lib/date-format";
 import { onRobotAllowed } from "@/lib/obsoletion";
@@ -123,11 +125,14 @@ export function FabricationDashboard({
   const [bulkDialog, setBulkDialog] = useState<"claim" | "complete" | "release" | "location" | null>(null);
   const [bulkLocation, setBulkLocation] = useState<StorageLocation | null>(null);
   const [stealDialogOpen, setStealDialogOpen] = useState(false);
+  const [assignDialogOpen, setAssignDialogOpen] = useState(false);
+  const [assignTargets, setAssignTargets] = useState<AssignTarget[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const query = useQuery({ queryKey: ["fabrication"], queryFn: fetchFabrication });
   const jobs = useMemo(() => query.data?.jobs ?? [], [query.data?.jobs]);
   const selected = selectedId === null ? null : jobs.find((job) => job.id === selectedId) ?? null;
   const userName = user?.name ?? "Machinist";
+  const isAdmin = user?.role === "admin" && user.approved;
 
   const mutation = useMutation({
     mutationFn: ({ id, patch }: { id: number; patch: FabricationActionPatch; suppressUndo?: boolean }) =>
@@ -225,6 +230,10 @@ export function FabricationDashboard({
     setBulkLocation(null);
     setBulkDialog(action);
   };
+  const openAssign = (work: FabricationJob[]) => {
+    setAssignTargets(work.map((job) => ({ id: job.id, partNumber: job.partNumber, label: `${job.color} finishing`, quantity: job.quantity })));
+    setAssignDialogOpen(true);
+  };
   const rowSelection = useMemo(() => ({
     ...BASE_ROW_SELECTION,
     selectAll: "all" as const,
@@ -287,8 +296,8 @@ export function FabricationDashboard({
               <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input value={search} onChange={(event) => setSearch(event.target.value)} className="h-9 bg-card pl-9" placeholder="Search part, assembly, color…" />
             </div>
-            <Select value={color} onValueChange={(value) => setColor(value ?? "all")}>
-              <SelectTrigger className="h-9 w-full bg-card xl:w-52"><Paintbrush className="text-muted-foreground" /><SelectValue placeholder="All finishes" /></SelectTrigger>
+            <Select items={{ all: "All finishes" }} value={color} onValueChange={(value) => setColor(value ?? "all")}>
+              <SelectTrigger className="h-9 w-full bg-card xl:w-52"><Paintbrush className="text-muted-foreground" /><SelectValue /></SelectTrigger>
               <SelectContent><SelectItem value="all">All finishes</SelectItem>{colors.map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}</SelectContent>
             </Select>
             </div>
@@ -300,6 +309,7 @@ export function FabricationDashboard({
                   <DropdownMenuTrigger render={<Button size="sm" variant="outline" className="w-8 px-0" aria-label="More bulk actions" disabled={bulkBusy || !user?.approved} />}><ChevronDown className="size-4" /></DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="w-52">
                     <DropdownMenuItem disabled={!locationJobs.length} onClick={() => openBulk("location")}><MapPin />Bulk set location{locationJobs.length ? ` (${locationJobs.length})` : ""}</DropdownMenuItem>
+                    {isAdmin && <DropdownMenuItem disabled={!claimable.length} onClick={() => openAssign(claimable)}><UserPlus />Bulk assign{claimable.length ? ` (${claimable.length})` : ""}</DropdownMenuItem>}
                     <DropdownMenuItem disabled={!owned.length} onClick={() => openBulk("release")}><RotateCcw />Bulk release claim{owned.length ? ` (${owned.length})` : ""}</DropdownMenuItem>
                     <DropdownMenuItem disabled={!filtered.length} onClick={() => setBulkIds((ids) => mergeVisibleSelection(ids, filtered.map((job) => job.id), filtered.map((job) => job.id)))}>Select visible parts</DropdownMenuItem>
                     <DropdownMenuItem disabled={!bulkIds.length} onClick={() => setBulkIds([])}>Clear selection</DropdownMenuItem>
@@ -325,9 +335,9 @@ export function FabricationDashboard({
                 selectionColumnDef={SELECTION_COLUMN_DEF}
                 onGridReady={syncSelection}
                 onRowDataUpdated={syncSelection}
-                onSelectionChanged={({ api, source }) => {
-                  if (!isUserSelectionSource(source)) return;
-                  setBulkIds((ids) => mergeVisibleSelection(ids, filtered.map((job) => job.id), api.getSelectedRows().map((job) => job.id)));
+                onSelectionChanged={(event) => {
+                  if (!isUserSelectionSource(event.source)) return;
+                  setBulkIds((ids) => mergeVisibleSelection(ids, filtered.map((job) => job.id), rowsSelectedAtEvent(event).map((job) => job.id)));
                 }}
                 theme={gridTheme}
                 rowData={filtered}
@@ -408,7 +418,7 @@ export function FabricationDashboard({
                   notes={selected.productionNotes}
                 />
 
-                {user?.role === "admin" && user.approved && (
+                {isAdmin && (
                   <EngineeringOverrides
                     key={`engineering:${selected.requirementId}`}
                     requirementId={selected.requirementId}
@@ -454,6 +464,7 @@ export function FabricationDashboard({
               <SheetFooter className="sticky bottom-0 border-t bg-card/95 p-4 backdrop-blur">
                 {isStealable(selected, userName) && <Button size="lg" variant="destructive" onClick={() => runAction("steal")} disabled={bulkBusy}><TriangleAlert /> Steal finishing job</Button>}
                 {selected.status === "Ready" && <Button size="lg" className="h-11" onClick={() => runAction("claim")} disabled={mutation.isPending || selected.obsolete || !selected.active}>{mutation.isPending ? <LoaderCircle className="animate-spin" /> : <CircleDot />} Claim finishing job</Button>}
+                {isAdmin && selected.status === "Ready" && <Button variant="outline" onClick={() => openAssign([selected])} disabled={bulkBusy || selected.obsolete || !selected.active}><UserPlus /> Assign to someone</Button>}
                 {selected.status === "In Progress" && ownedBy(selected, userName) && <Button size="lg" className="h-11 bg-emerald-600 hover:bg-emerald-700" onClick={() => runAction("complete")} disabled={mutation.isPending || selected.obsolete || !selected.active}>{mutation.isPending ? <LoaderCircle className="animate-spin" /> : <Check />} Mark complete</Button>}
                 {selected.status === "In Progress" && ownedBy(selected, userName) && <Button variant="outline" onClick={() => runAction("release")} disabled={mutation.isPending || selected.obsolete || !selected.active}><RotateCcw /> Release claim</Button>}
                 {selected.status === "Complete" && ownedBy(selected, userName) && <Button variant="outline" onClick={() => runAction("undo_complete")} disabled={mutation.isPending || selected.obsolete || !selected.active}><RotateCcw /> Undo completion</Button>}
@@ -465,6 +476,13 @@ export function FabricationDashboard({
           )}
         </SheetContent>
       </Sheet>
+      <AssignWorkDialog
+        open={assignDialogOpen}
+        onOpenChange={setAssignDialogOpen}
+        work="finishing"
+        targets={assignTargets}
+        onAssigned={(assigned) => setBulkIds((ids) => ids.filter((id) => !assigned.includes(id)))}
+      />
       <Dialog open={stealDialogOpen && Boolean(selected)} onOpenChange={setStealDialogOpen}>
         <DialogContent>
           <DialogHeader>

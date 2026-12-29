@@ -37,6 +37,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   TriangleAlert,
+  UserPlus,
   Wrench,
   XCircle,
   type LucideIcon,
@@ -47,6 +48,7 @@ import { toast } from "sonner";
 
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { AdminDashboard } from "@/components/admin-dashboard";
+import { AssignWorkDialog, type AssignTarget } from "@/components/assign-work";
 import { EngineeringSyncReview } from "@/components/engineering-sync-review";
 import { DocumentProgressPanel } from "@/components/document-progress";
 import { ExpandableText } from "@/components/expandable-text";
@@ -95,7 +97,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
-import { BASE_ROW_SELECTION, DEFAULT_COL_DEF, isUserSelectionSource, partNumberColumn, SELECTION_COLUMN_DEF, syncGridSelection, workspaceGridTheme } from "@/components/workspace-grid";
+import { BASE_ROW_SELECTION, DEFAULT_COL_DEF, isUserSelectionSource, partNumberColumn, rowsSelectedAtEvent, SELECTION_COLUMN_DEF, syncGridSelection, workspaceGridTheme } from "@/components/workspace-grid";
 import { EmptyState, PartModelPreview, QualityFailureCallout, StatTiles, StatusBadge, StatusCell } from "@/components/workspace-ui";
 import { documentProgress, syncedFrom } from "@/lib/document-progress";
 import { mergeVisibleSelection, partitionSettled, postBulk, settleConcurrently } from "@/lib/bulk-selection";
@@ -565,16 +567,16 @@ function ProductionOverview({
               <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input value={search} onChange={(event) => setSearch(event.target.value)} className="h-9 bg-card pl-9" placeholder="Search part, revision, assembly, document…" />
             </div>
-            <Select value={status} onValueChange={(value) => setStatus((value ?? "all") as "all" | "Obsolete" | ProductionStatus)}>
-              <SelectTrigger className="h-9 w-full bg-card xl:w-48"><SlidersHorizontal className="text-muted-foreground" /><SelectValue placeholder="All statuses" /></SelectTrigger>
+            <Select items={{ all: "All statuses" }} value={status} onValueChange={(value) => setStatus((value ?? "all") as "all" | "Obsolete" | ProductionStatus)}>
+              <SelectTrigger className="h-9 w-full bg-card xl:w-48"><SlidersHorizontal className="text-muted-foreground" /><SelectValue /></SelectTrigger>
               <SelectContent><SelectItem value="all">All statuses</SelectItem><SelectItem value="Obsolete">Obsolete</SelectItem>{(["Planned", "Ready", "In Progress", "Blocked", "QC Pending", "Finishing Pending", "Complete", "Off the Shelf"] as ProductionStatus[]).map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}</SelectContent>
             </Select>
-            <Select value={sourceDocument} onValueChange={(value) => setSourceDocument(value ?? "all")}>
-              <SelectTrigger className="h-9 w-full bg-card xl:w-56"><FileText className="text-muted-foreground" /><SelectValue placeholder="All source documents" /></SelectTrigger>
+            <Select items={{ all: "All source documents", missing: "Not synced" }} value={sourceDocument} onValueChange={(value) => setSourceDocument(value ?? "all")}>
+              <SelectTrigger className="h-9 w-full bg-card xl:w-56"><FileText className="text-muted-foreground" /><SelectValue /></SelectTrigger>
               <SelectContent><SelectItem value="all">All source documents</SelectItem>{sourceDocuments.map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}<SelectItem value="missing">Not synced</SelectItem></SelectContent>
             </Select>
-            <Select value={location} onValueChange={(value) => setLocation(value ?? "all")}>
-              <SelectTrigger className="h-9 w-full bg-card xl:w-52"><MapPin className="text-muted-foreground" /><SelectValue placeholder="All locations" /></SelectTrigger>
+            <Select items={{ all: "All locations", unassigned: "Not recorded" }} value={location} onValueChange={(value) => setLocation(value ?? "all")}>
+              <SelectTrigger className="h-9 w-full bg-card xl:w-52"><MapPin className="text-muted-foreground" /><SelectValue /></SelectTrigger>
               <SelectContent><SelectItem value="all">All locations</SelectItem>{locations.map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}<SelectItem value="unassigned">Not recorded</SelectItem></SelectContent>
             </Select>
             <Select value={origin === null ? "all" : origin === "" ? UNSYNCED : origin} onValueChange={(value) => setOrigin(!value || value === "all" ? null : value === UNSYNCED ? "" : value)}>
@@ -621,13 +623,14 @@ function ProductionOverview({
                 selectionColumnDef={SELECTION_COLUMN_DEF}
                 onGridReady={syncRequirementSelection}
                 onRowDataUpdated={syncRequirementSelection}
-                onSelectionChanged={({ api, source }) => {
-                  if (!isUserSelectionSource(source)) return;
-                  const selectedVisibleIds = api.getSelectedRows().flatMap((part) => part.requirementId === null ? [] : [part.requirementId]);
+                onSelectionChanged={(event) => {
+                  if (!isUserSelectionSource(event.source)) return;
+                  const selectedVisibleIds = rowsSelectedAtEvent(event).flatMap((part) => part.requirementId === null ? [] : [part.requirementId]);
                   setLocationIds((current) => mergeVisibleSelection(current, visibleIds, selectedVisibleIds));
                 }}
                 defaultColDef={DEFAULT_COL_DEF}
-                initialState={{ sort: { sortModel: [{ colId: "documentName", sort: "asc" }] } }}
+                // Without partialColumnState the grid drops the column definitions' pinning.
+                initialState={{ partialColumnState: true, sort: { sortModel: [{ colId: "documentName", sort: "asc" }] } }}
                 getRowId={({ data }) => data.key}
                 onRowDoubleClicked={({ data }) => data && openRequirement(data)}
                 pagination
@@ -877,6 +880,8 @@ export function ManufacturingDashboard({ workspaceView }: { workspaceView: Works
   const [camProgramPath, setCamProgramPath] = useState("");
   const [camNotes, setCamNotes] = useState("");
   const [stealDialogOpen, setStealDialogOpen] = useState(false);
+  const [assignDialogOpen, setAssignDialogOpen] = useState(false);
+  const [assignTargets, setAssignTargets] = useState<AssignTarget[]>([]);
   const [profileOpen, setProfileOpen] = useState(false);
   const [firstName, setFirstName] = useState("");
   const [lastInitial, setLastInitial] = useState("");
@@ -1207,6 +1212,7 @@ export function ManufacturingDashboard({ workspaceView }: { workspaceView: Works
     const { claimed } = allocationForUser(operation, user);
     return claimed > 0 ? [{ operation, quantity: claimed }] : [];
   });
+  const selectedAssignable = isAdmin ? selectedBulkOperations.filter(isOperationClaimable) : [];
   // One file per production requirement, since its operations share the part's files.
   const selectedFileOperations = (hasFile: (operation: ManufacturingOperation) => boolean) => {
     const seen = new Set<number>();
@@ -1346,6 +1352,15 @@ export function ManufacturingDashboard({ workspaceView }: { workspaceView: Works
   const requestSteal = () => {
     if (!ensureShopName()) return;
     setStealDialogOpen(true);
+  };
+  const openAssign = (work: ManufacturingOperation[]) => {
+    setAssignTargets(work.map((operation) => ({
+      id: operation.id,
+      partNumber: operation.partNumber,
+      label: operation.workType === "CAM" ? operationLabel(operation) : `${operation.operationNumber} · ${operation.machine}`,
+      quantity: operation.availableQuantity,
+    })));
+    setAssignDialogOpen(true);
   };
   const requestBulkAction = () => {
     if (bulkItems.length === 0 || !bulkAction) return;
@@ -1504,16 +1519,16 @@ export function ManufacturingDashboard({ workspaceView }: { workspaceView: Works
                 <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
                 <Input value={search} onChange={(event) => setSearch(event.target.value)} className="h-9 bg-card pl-9" placeholder="Search part, revision, assembly, operation…" />
               </div>
-              <Select value={workType} onValueChange={(value) => setWorkType((value ?? "all") as WorkTypeFilter)}>
-                <SelectTrigger className="h-9 w-full bg-card xl:w-48"><Code2 className="text-muted-foreground" /><SelectValue placeholder="All work types" /></SelectTrigger>
+              <Select items={{ all: "All work types" }} value={workType} onValueChange={(value) => setWorkType((value ?? "all") as WorkTypeFilter)}>
+                <SelectTrigger className="h-9 w-full bg-card xl:w-48"><Code2 className="text-muted-foreground" /><SelectValue /></SelectTrigger>
                 <SelectContent><SelectItem value="all">All work types</SelectItem><SelectItem value="Manufacturing">Manufacturing</SelectItem><SelectItem value="CAM">CAM</SelectItem></SelectContent>
               </Select>
-              <Select value={machine} onValueChange={(value) => setMachine(value ?? "all")}>
-                <SelectTrigger className="h-9 w-full bg-card xl:w-56"><Wrench className="text-muted-foreground" /><SelectValue placeholder="All machines" /></SelectTrigger>
+              <Select items={{ all: "All machines" }} value={machine} onValueChange={(value) => setMachine(value ?? "all")}>
+                <SelectTrigger className="h-9 w-full bg-card xl:w-56"><Wrench className="text-muted-foreground" /><SelectValue /></SelectTrigger>
                 <SelectContent><SelectItem value="all">All machines</SelectItem>{machines.map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}</SelectContent>
               </Select>
-              <Select value={sourceDocument} onValueChange={(value) => setSourceDocument(value ?? "all")}>
-                <SelectTrigger className="h-9 w-full bg-card xl:w-56"><FileText className="text-muted-foreground" /><SelectValue placeholder="All source documents" /></SelectTrigger>
+              <Select items={{ all: "All source documents", missing: "Not synced" }} value={sourceDocument} onValueChange={(value) => setSourceDocument(value ?? "all")}>
+                <SelectTrigger className="h-9 w-full bg-card xl:w-56"><FileText className="text-muted-foreground" /><SelectValue /></SelectTrigger>
                 <SelectContent><SelectItem value="all">All source documents</SelectItem>{sourceDocuments.map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}<SelectItem value="missing">Not synced</SelectItem></SelectContent>
               </Select>
               <Select value={locationFilter} onValueChange={(value) => {
@@ -1542,6 +1557,11 @@ export function ManufacturingDashboard({ workspaceView }: { workspaceView: Works
                       setBulkMoveLocation(null);
                       setBulkLocationDialogOpen(true);
                     }}><MapPin /> Bulk set location{selectedLocationRequirementCount > 0 ? ` (${selectedLocationRequirementCount})` : ""}</DropdownMenuItem>
+                    {isAdmin && (
+                      <DropdownMenuItem disabled={selectedAssignable.length === 0} onClick={() => openAssign(selectedAssignable)}>
+                        <UserPlus /> Bulk assign{selectedAssignable.length > 0 ? ` (${selectedAssignable.length})` : ""}
+                      </DropdownMenuItem>
+                    )}
                     <DropdownMenuItem
                       disabled={selectedReleaseItems.length === 0}
                       onClick={() => setBulkReleaseDialogOpen(true)}
@@ -1583,9 +1603,9 @@ export function ManufacturingDashboard({ workspaceView }: { workspaceView: Works
                   selectionColumnDef={SELECTION_COLUMN_DEF}
                   onGridReady={syncOperationSelection}
                   onRowDataUpdated={syncOperationSelection}
-                  onSelectionChanged={({ api, source }) => {
-                    if (!isUserSelectionSource(source)) return;
-                    const selectedVisibleIds = api.getSelectedRows().map((operation) => operation.id);
+                  onSelectionChanged={(event) => {
+                    if (!isUserSelectionSource(event.source)) return;
+                    const selectedVisibleIds = rowsSelectedAtEvent(event).map((operation) => operation.id);
                     setBulkSelectedIds((current) => mergeVisibleSelection(
                       current,
                       filtered.map((operation) => operation.id),
@@ -1776,6 +1796,7 @@ export function ManufacturingDashboard({ workspaceView }: { workspaceView: Works
 
               <SheetFooter className="sticky bottom-0 border-t bg-card/95 p-4 backdrop-blur">
                 {["Ready", "In Progress"].includes(selected.status) && selected.availableQuantity > 0 && <Button size="lg" className="h-11" onClick={() => requestQuantityAction("claim", selected.availableQuantity)} disabled={mutation.isPending || !workAllowed(selected)}>{mutation.isPending ? <LoaderCircle className="animate-spin" /> : <CircleDot />} {selected.workType === "CAM" ? "Claim CAM task" : `Claim ${selected.availableQuantity === 1 ? "part" : "parts"}`}</Button>}
+                {isAdmin && isOperationClaimable(selected) && <Button variant="outline" onClick={() => openAssign([selected])} disabled={mutation.isPending}><UserPlus /> Assign to someone</Button>}
                 {isOperationStealable(selected, user) && <Button size="lg" variant="destructive" className="h-11" onClick={requestSteal} disabled={mutation.isPending || !workAllowed(selected)}><TriangleAlert /> Steal {selected.workType === "CAM" ? "CAM task" : "production requirement"}</Button>}
                 {selectedAllocation.claimed > 0 && <Button size="lg" className="h-11 bg-emerald-600 hover:bg-emerald-700" onClick={() => requestQuantityAction("complete", selectedAllocation.claimed)} disabled={mutation.isPending || !workAllowed(selected)}>{mutation.isPending ? <LoaderCircle className="animate-spin" /> : <Check />} Mark complete</Button>}
                 {isPrintingOperation(selected) && selectedOtherClaimants.length > 0 && <Button size="lg" className="h-11 bg-emerald-600 hover:bg-emerald-700" onClick={() => requestQuantityAction("complete", selected.claimedQuantity, true)} disabled={mutation.isPending || !workAllowed(selected)}><Check /> Complete all claimed prints</Button>}
@@ -1892,6 +1913,14 @@ export function ManufacturingDashboard({ workspaceView }: { workspaceView: Works
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <AssignWorkDialog
+        open={assignDialogOpen}
+        onOpenChange={setAssignDialogOpen}
+        work="operations"
+        targets={assignTargets}
+        onAssigned={(assigned) => setBulkSelectedIds((ids) => ids.filter((id) => !assigned.includes(id)))}
+      />
 
       <Dialog open={bulkReleaseDialogOpen} onOpenChange={(open) => { if (!bulkReleaseMutation.isPending) setBulkReleaseDialogOpen(open); }}>
         <DialogContent>

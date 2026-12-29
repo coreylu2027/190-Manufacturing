@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import test from "node:test";
+import * as zlib from "node:zlib";
 
 import * as qualityControl from "../quality-control.ts";
 import { loadModule } from "../test-module-loader.mts";
@@ -104,12 +105,13 @@ const reviews = [
 const retractions = [{ review_id: 3 }];
 const profiles = [{ id: "u-robin", display_name: "Robin R." }, { id: "u-morgan", display_name: "Morgan M." }];
 
-function supabaseFetch(qualityReviews: typeof reviews) {
+function supabaseFetch(qualityReviews: typeof reviews, robots: object[] | null) {
   return async (input: RequestInfo | URL) => {
     const url = new URL(String(input));
     const rpc = url.pathname.split("/").at(-1);
     if (rpc === "manufacturing_data_version") return Response.json("42");
     if (rpc === "manufacturing_attachment_manifest") return Response.json(attachments);
+    if (rpc === "manufacturing_robot_settings") return robots ? Response.json(robots) : Response.json({ code: "PGRST202" }, { status: 404 });
     if (rpc === "manufacturing_write_state") {
       const { operations, requirements, finishing } = rows;
       return Response.json({ rows: { operations, requirements, finishing }, reviews: qualityReviews, retractions, token: "token" });
@@ -134,20 +136,25 @@ function adminClient() {
   };
 }
 
+const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
+
 interface Snapshot {
-  qualityReviews: unknown[];
+  qualityReviews: Array<{ production_requirement_id: number | null }>;
+  jobs: unknown[];
+  cotsRequirements: unknown[];
+  robots: Array<{ code: string; hidden: boolean }>;
   operations: Array<{ requirementId: number | null; effectiveQcResult: string; qualityNotes: string; lastQualityFailure: { notes: string } | null }>;
 }
 
-function loadSnapshotModule(qualityReviews = reviews) {
-  const config = { manufacturingSupabaseConfig: () => ({ url: "https://example.test", serviceKey: "test", fetch: supabaseFetch(qualityReviews) }) };
+function loadSnapshotModule(qualityReviews = reviews, robots: object[] | null = []) {
+  const config = { manufacturingSupabaseConfig: () => ({ url: "https://example.test", serviceKey: "test", fetch: supabaseFetch(qualityReviews, robots) }) };
   const manufacturing = loadModule(new URL("./index.ts", import.meta.url),
     { "server-only": {}, "./supabase-adapter": supabaseAdapter, "./config": config, "./write-adapter": writeAdapter });
   return loadModule<{ getCurrentManufacturingSnapshot(): Promise<{ version: string; snapshot: Snapshot }> }>(
     new URL("./cache.ts", import.meta.url), {
-      "server-only": {}, "next/cache": { unstable_cache: (load: unknown) => load },
+      "server-only": {}, "node:zlib": zlib, "next/cache": { unstable_cache: (load: unknown) => load },
       "../quality-control": qualityControl, "../supabase/admin": { createAdminClient: adminClient }, "./index": manufacturing,
-    });
+    }, { Buffer });
 }
 
 test("the projected manufacturing snapshot matches its golden copy", async () => {
@@ -158,6 +165,75 @@ test("the projected manufacturing snapshot matches its golden copy", async () =>
   const golden = new URL("./snapshot.golden.json", import.meta.url);
   if (process.env.UPDATE_GOLDEN) writeFileSync(golden, `${JSON.stringify(actual, null, 2)}\n`);
   assert.deepEqual(actual, JSON.parse(readFileSync(golden, "utf8")));
+});
+
+test("a full season's snapshot is built once per change, across requests and server instances", async () => {
+  let version = "1", builds = 0;
+  const stored = new Map<string, string>();
+  // Next's Data Cache: shared by every instance, and it refuses entries over 2 MB.
+  const unstable_cache = (load: (key: string) => Promise<unknown>) => async (key: string) => {
+    if (stored.has(key)) return JSON.parse(stored.get(key)!);
+    const value = await load(key), text = JSON.stringify(value);
+    if (text.length <= 2 * 1024 * 1024) stored.set(key, text);
+    return value;
+  };
+  const instance = () => loadModule<{ getCurrentManufacturingSnapshot(): Promise<{ version: string; snapshot: { cotsRequirements: Array<{ id: number; version: string }> } }> }>(
+    new URL("./cache.ts", import.meta.url), {
+      "server-only": {}, "node:zlib": zlib, "next/cache": { unstable_cache }, "../quality-control": qualityControl,
+      "../supabase/admin": { createAdminClient: adminClient },
+      "./index": {
+        getManufacturingDataVersion: async () => version, getQualityReviews: async () => ({ reviews: [], retractedIds: [] }),
+        getManufacturingSnapshot: async () => {
+          builds += 1;
+          return { operations: [], jobs: [], robots: [], hiddenRequirementIds: [], hiddenPartIds: [],
+            cotsRequirements: Array.from({ length: 1500 }, (_, id) => ({ id, version, notes: `Größe ${id} `.repeat(200) })) };
+        },
+      },
+    }, { Buffer });
+  const [first, second] = [instance(), instance()];
+  await Promise.all([first.getCurrentManufacturingSnapshot(), first.getCurrentManufacturingSnapshot()]);
+  await first.getCurrentManufacturingSnapshot();
+  const { snapshot } = await second.getCurrentManufacturingSnapshot();
+  assert.equal(builds, 1);
+  assert.deepEqual(plain(snapshot.cotsRequirements.at(-1)), { id: 1499, version: "1", notes: "Größe 1499 ".repeat(200) });
+
+  version = "2";
+  for (const server of [first, second, first]) {
+    const current = await server.getCurrentManufacturingSnapshot();
+    assert.deepEqual([current.version, current.snapshot.cotsRequirements[0].version], ["2", "2"], "a change is never served from the old copy");
+  }
+  assert.equal(builds, 2);
+});
+
+test("a failed snapshot build is retried, not remembered", async () => {
+  let fail = true;
+  const cache = loadModule<{ getCurrentManufacturingSnapshot(): Promise<{ version: string }> }>(new URL("./cache.ts", import.meta.url), {
+    "server-only": {}, "node:zlib": zlib, "next/cache": { unstable_cache: (load: unknown) => load }, "../quality-control": qualityControl,
+    "../supabase/admin": { createAdminClient: adminClient },
+    "./index": {
+      getManufacturingDataVersion: async () => "1", getQualityReviews: async () => ({ reviews: [], retractedIds: [] }),
+      getManufacturingSnapshot: async () => {
+        if (fail) throw new Error("offline");
+        return { operations: [], jobs: [], cotsRequirements: [], robots: [], hiddenRequirementIds: [], hiddenPartIds: [] };
+      },
+    },
+  }, { Buffer });
+  await assert.rejects(cache.getCurrentManufacturingSnapshot(), /offline/);
+  fail = false;
+  assert.equal((await cache.getCurrentManufacturingSnapshot()).version, "1");
+});
+
+test("a hidden robot leaves nothing in the snapshot but its entry in the robot list", async () => {
+  // None of these rows' numbers names a robot, so they all belong to "Other parts".
+  const { snapshot } = await loadSnapshotModule(reviews, [{ code: "other", name: null, hidden: true, changed_by: "Alex A.", changed_at: "2026-12-21T00:00:00Z" }]).getCurrentManufacturingSnapshot();
+  assert.deepEqual(plain([snapshot.operations.map((operation) => operation.requirementId), snapshot.jobs, snapshot.cotsRequirements]), [[null], [], []]);
+  assert.deepEqual(plain(snapshot.qualityReviews.map((entry) => entry.production_requirement_id)), [null, 999], "only reviews of unknown requirements");
+  assert.deepEqual(plain(snapshot.robots.map(({ code, hidden }) => [code, hidden])), [["other", true]]);
+});
+
+test("every robot shows until the visibility migration is applied", async () => {
+  const [before, installed] = await Promise.all([null, []].map((robots) => loadSnapshotModule(reviews, robots).getCurrentManufacturingSnapshot()));
+  assert.deepEqual(plain(before), plain(installed));
 });
 
 test("QC uses every review past PostgREST's 1000-row max_rows cap", async () => {

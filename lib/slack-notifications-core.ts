@@ -20,6 +20,8 @@ export type SlackManufacturingEvent =
       machine: string;
       quantity: number;
       tookOver?: boolean;
+      /** The person an administrator claimed this work for. */
+      assignedTo?: string;
       becameReadyForQc?: boolean;
       postQcWorkReady?: boolean;
       becameComplete?: boolean;
@@ -29,6 +31,8 @@ export type SlackManufacturingEvent =
       actorName: string;
       color: string;
       quantity: number;
+      /** The person an administrator claimed this job for. */
+      assignedTo?: string;
       postQcWorkReady?: boolean;
       becameComplete?: boolean;
     })
@@ -155,7 +159,7 @@ export function formatSlackManufacturingEvent(event: SlackManufacturingEvent): S
     const workLabel = isCam ? `CAM for ${operationEvent.operationNumber}` : `${operationEvent.operationNumber} · ${operationEvent.machine}`;
     const unit = isCam ? plural(operationEvent.quantity, "CAM task") : plural(operationEvent.quantity, "part");
     const action = operationEvent.type === "operation_claimed"
-      ? operationEvent.tookOver ? "took over" : "claimed"
+      ? operationEvent.assignedTo ? "assigned" : operationEvent.tookOver ? "took over" : "claimed"
       : operationEvent.type === "operation_completed" ? "marked complete"
         : operationEvent.type === "operation_released" ? "released"
           : "reopened";
@@ -163,15 +167,15 @@ export function formatSlackManufacturingEvent(event: SlackManufacturingEvent): S
     const heading = operationEvent.becameReadyForQc
       ? "🔍 Ready for QC"
       : operationEvent.becameComplete ? "🏁 Part complete"
-        : operationEvent.type === "operation_claimed" ? "🔧 Work claimed"
+        : operationEvent.type === "operation_claimed" ? operationEvent.assignedTo ? "📋 Work assigned" : "🔧 Work claimed"
           : operationEvent.type === "operation_completed" ? "✅ Work completed"
             : operationEvent.type === "operation_released" ? "↩️ Claim released"
               : "♻️ Work reopened";
-    const fallback = `${heading}: ${operationEvent.partNumber} — ${operationEvent.partName}; ${operationEvent.actorName} ${action} ${operationEvent.quantity} ${unit} for ${workLabel}`;
+    const fallback = `${heading}: ${operationEvent.partNumber} — ${operationEvent.partName}; ${operationEvent.actorName} ${action} ${operationEvent.quantity} ${unit} for ${workLabel}${operationEvent.assignedTo ? ` to ${operationEvent.assignedTo}` : ""}`;
     return {
       text: fallback,
       blocks: [
-        { type: "section", text: { type: "mrkdwn", text: `*${heading}*\n*${partLabel(operationEvent)}*\n${escapeMrkdwn(operationEvent.actorName)} ${action} ${operationEvent.quantity} ${unit} for *${escapeMrkdwn(workLabel)}*.${milestones}` } },
+        { type: "section", text: { type: "mrkdwn", text: `*${heading}*\n*${partLabel(operationEvent)}*\n${escapeMrkdwn(operationEvent.actorName)} ${action} ${operationEvent.quantity} ${unit} for *${escapeMrkdwn(workLabel)}*${operationEvent.assignedTo ? ` to ${escapeMrkdwn(operationEvent.assignedTo)}` : ""}.${milestones}` } },
         { type: "context", elements: [{ type: "mrkdwn", text: context }] },
       ],
     };
@@ -179,20 +183,20 @@ export function formatSlackManufacturingEvent(event: SlackManufacturingEvent): S
 
   if (["finishing_claimed", "finishing_completed", "finishing_released", "finishing_reopened"].includes(event.type)) {
     const finishingEvent = event as Extract<SlackManufacturingEvent, { type: "finishing_claimed" | "finishing_completed" | "finishing_released" | "finishing_reopened" }>;
-    const action = finishingEvent.type === "finishing_claimed" ? "claimed"
+    const action = finishingEvent.type === "finishing_claimed" ? finishingEvent.assignedTo ? "assigned" : "claimed"
       : finishingEvent.type === "finishing_completed" ? "completed"
         : finishingEvent.type === "finishing_released" ? "released"
           : "reopened";
     const heading = finishingEvent.becameComplete ? "🏁 Part complete"
-      : finishingEvent.type === "finishing_claimed" ? "🎨 Finishing claimed"
+      : finishingEvent.type === "finishing_claimed" ? finishingEvent.assignedTo ? "📋 Finishing assigned" : "🎨 Finishing claimed"
         : finishingEvent.type === "finishing_completed" ? "🎨 Finishing completed"
           : finishingEvent.type === "finishing_released" ? "↩️ Finishing claim released"
             : "♻️ Finishing reopened";
-    const fallback = `${heading}: ${finishingEvent.partNumber} — ${finishingEvent.partName}; ${finishingEvent.actorName} ${action} ${finishingEvent.color} finishing`;
+    const fallback = `${heading}: ${finishingEvent.partNumber} — ${finishingEvent.partName}; ${finishingEvent.actorName} ${action} ${finishingEvent.color} finishing${finishingEvent.assignedTo ? ` to ${finishingEvent.assignedTo}` : ""}`;
     return {
       text: fallback,
       blocks: [
-        { type: "section", text: { type: "mrkdwn", text: `*${heading}*\n*${partLabel(finishingEvent)}*\n${escapeMrkdwn(finishingEvent.actorName)} ${action} *${escapeMrkdwn(finishingEvent.color)}* finishing for ${finishingEvent.quantity} ${plural(finishingEvent.quantity, "part")}.${milestoneLines(finishingEvent)}` } },
+        { type: "section", text: { type: "mrkdwn", text: `*${heading}*\n*${partLabel(finishingEvent)}*\n${escapeMrkdwn(finishingEvent.actorName)} ${action} *${escapeMrkdwn(finishingEvent.color)}* finishing for ${finishingEvent.quantity} ${plural(finishingEvent.quantity, "part")}${finishingEvent.assignedTo ? ` to ${escapeMrkdwn(finishingEvent.assignedTo)}` : ""}.${milestoneLines(finishingEvent)}` } },
         { type: "context", elements: [{ type: "mrkdwn", text: context }] },
       ],
     };

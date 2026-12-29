@@ -6,6 +6,12 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": ["run", "dev"],
       "port": 3000
+    },
+    {
+      "name": "e2e",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "e2e:serve"],
+      "port": 3190
     }
   ]
 }

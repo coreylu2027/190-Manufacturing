@@ -52,3 +52,8 @@ next-env.d.ts
 
 # JetBrains IDE settings (database connections may contain credentials)
 /.idea/
+
+# Playwright: sessions, traces and reports from the local stack
+/e2e/.output/
+/e2e/stack/supabase/.temp/
+/e2e/stack/supabase/.branches/

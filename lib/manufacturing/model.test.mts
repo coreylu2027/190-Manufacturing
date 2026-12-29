@@ -50,13 +50,13 @@ test("snapshot reads include assembly identities and bound entity concurrency", 
  let activeEntityReads=0;let maxEntityReads=0;const requestedEntities:string[]=[];
  const adapter=createSupabaseManufacturingAdapter({url:"https://example.test",serviceKey:"test",fetch:async(input)=>{
   const url=new URL(String(input));
-  if(url.pathname.endsWith("manufacturing_attachment_manifest")) return Response.json([]);
+  if(/manufacturing_(attachment_manifest|robot_settings)$/.test(url.pathname)) return Response.json([]);
   const entity=url.searchParams.get("p_entity");
   assert.ok(entity);requestedEntities.push(entity);activeEntityReads++;maxEntityReads=Math.max(maxEntityReads,activeEntityReads);
   await new Promise(resolve=>setTimeout(resolve,5));activeEntityReads--;
   return Response.json({total:0,rows:[]});
  }});
- assert.deepEqual(await adapter.readSnapshot(),{operations:[],jobs:[],cotsRequirements:[]});
+ assert.deepEqual(await adapter.readSnapshot(),{operations:[],jobs:[],cotsRequirements:[],robots:[],hiddenRequirementIds:[],hiddenPartIds:[]});
  assert.deepEqual(requestedEntities.sort(),["assemblies","finishing","operations","parts","requirements"]);
  assert.equal(maxEntityReads,2);
 });
@@ -78,7 +78,7 @@ test("synced identities override stale Baserow labels and support records with n
  };
  const adapter=createSupabaseManufacturingAdapter({url:"https://example.test",serviceKey:"test",fetch:async(input)=>{
   const url=new URL(String(input));
-  if(url.pathname.endsWith("manufacturing_attachment_manifest")) return Response.json([]);
+  if(/manufacturing_(attachment_manifest|robot_settings)$/.test(url.pathname)) return Response.json([]);
   const entity=rows[url.searchParams.get("p_entity")!];
   return Response.json({total:entity.length,rows:entity});
  }});
