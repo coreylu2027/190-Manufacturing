@@ -168,7 +168,7 @@ test("the projected manufacturing snapshot matches its golden copy", async () =>
 });
 
 test("a full season's snapshot is built once per change, across requests and server instances", async () => {
-  let version = "1", builds = 0;
+  let version = "1", builds = 0, versionReads = 0;
   const stored = new Map<string, string>();
   // Next's Data Cache: shared by every instance, and it refuses entries over 2 MB.
   const unstable_cache = (load: (key: string) => Promise<unknown>) => async (key: string) => {
@@ -182,7 +182,7 @@ test("a full season's snapshot is built once per change, across requests and ser
       "server-only": {}, "node:zlib": zlib, "next/cache": { unstable_cache }, "../quality-control": qualityControl,
       "../supabase/admin": { createAdminClient: adminClient },
       "./index": {
-        getManufacturingDataVersion: async () => version, getQualityReviews: async () => ({ reviews: [], retractedIds: [] }),
+        getManufacturingDataVersion: async () => { versionReads += 1; return version; }, getQualityReviews: async () => ({ reviews: [], retractedIds: [] }),
         getManufacturingSnapshot: async () => {
           builds += 1;
           return { operations: [], jobs: [], robots: [], hiddenRequirementIds: [], hiddenPartIds: [],
@@ -203,6 +203,27 @@ test("a full season's snapshot is built once per change, across requests and ser
     assert.deepEqual([current.version, current.snapshot.cotsRequirements[0].version], ["2", "2"], "a change is never served from the old copy");
   }
   assert.equal(builds, 2);
+
+  versionReads = 0;
+  await first.getCurrentManufacturingSnapshot();
+  assert.equal(versionReads, 1, "a snapshot already in memory needs only one version read");
+});
+
+test("a change committed while a snapshot is being built is included in the response", async () => {
+  let version = "1";
+  const cache = loadModule<{ getCurrentManufacturingSnapshot(): Promise<{ version: string; snapshot: { cotsRequirements: string[] } }> }>(new URL("./cache.ts", import.meta.url), {
+    "server-only": {}, "node:zlib": zlib, "next/cache": { unstable_cache: (load: unknown) => load }, "../quality-control": qualityControl,
+    "../supabase/admin": { createAdminClient: adminClient },
+    "./index": {
+      getManufacturingDataVersion: async () => version, getQualityReviews: async () => ({ reviews: [], retractedIds: [] }),
+      getManufacturingSnapshot: async () => {
+        const built = version;
+        version = "2";
+        return { operations: [], jobs: [], cotsRequirements: [built], robots: [], hiddenRequirementIds: [], hiddenPartIds: [] };
+      },
+    },
+  }, { Buffer });
+  assert.deepEqual(plain(await cache.getCurrentManufacturingSnapshot()).snapshot.cotsRequirements, ["2"]);
 });
 
 test("a failed snapshot build is retried, not remembered", async () => {

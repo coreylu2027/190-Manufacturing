@@ -26,6 +26,18 @@ set in one PostgreSQL transaction. It:
   `service_role`. Direct service-role table
   updates remain revoked.
 
+The snapshot covers only the production requirements an action touches, so people
+working on different parts do not refuse each other's writes. Its token names those
+requirements, and the database rejects a commit that reaches any other. A write that
+does lose a race over the same part is planned again from fresh state, repeating
+every workflow check. Shop-name changes, obsoletion, visibility, and engineering
+corrections still read and verify the whole shop.
+
+Scoped snapshots come from `supabase/migrations/202612300001_scoped_write_snapshots.sql`.
+It changes no rows and can be applied before or after deploying the app: the previous
+app keeps using whole-shop tokens, and the current app falls back to them until the
+migration is applied.
+
 Every write requires a real authenticated, approved profile. Bootstrap
 administrators are persisted to `profiles` so the database authorization check
 matches the application role.
@@ -41,7 +53,7 @@ The location remains shared by all quantities of a production requirement.
 `npm test` covers the TypeScript write adapter and runs
 `scripts/manufacturing-migration/write-rpcs.test.mts`, which installs the
 complete schema into in-memory PostgreSQL (PGlite) and tests commit, rollback,
-stale-write rejection, retry idempotency, QC history, part locations, audit
+stale-write rejection, write scoping, retry idempotency, QC history, part locations, audit
 history, Realtime invalidation, and grants.
 
 ## Production activation
@@ -111,7 +123,8 @@ API come from `supabase/production`, and migrations patch the sync API.
    `20260929120000_engineering_sync_review.sql`, then
    `20261018000000_lock_down_public_tables.sql`, `202611230001_engineering_sync_identity.sql`,
    `202611230002_review_and_shop_names.sql`, `202612210001_robot_visibility.sql`,
-   `202612220001_admin_assignments.sql`, and `202612220002_robot_sync_settings.sql`, skipping
+   `202612220001_admin_assignments.sql`, `202612220002_robot_sync_settings.sql`, and
+   `202612300001_scoped_write_snapshots.sql`, skipping
    `20260916162511_printer_locations.sql` (step 4) and
    `20260926000000_cots_parts.sql` (step 6).
 8. Generate and verify the current STEP previews:

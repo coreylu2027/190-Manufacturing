@@ -17,7 +17,8 @@ export async function proxy(request: NextRequest) {
       },
     },
   });
-  await supabase.auth.getUser();
+  // Refreshes an expiring session. With asymmetric JWT signing keys the token is verified locally.
+  await supabase.auth.getClaims();
   return response;
 }
 

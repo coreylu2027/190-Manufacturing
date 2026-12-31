@@ -242,7 +242,7 @@ type AuthModule = {
 
 function loadAuth(currentUser: { id: string; email: string; user_metadata: Record<string, string> }, profiles: Profile[]) {
   const { client } = profileClient(profiles);
-  const session = { ...client, auth: { getUser: async () => ({ data: { user: currentUser } }) } };
+  const session = { ...client, auth: { getClaims: async () => ({ data: { claims: { sub: currentUser.id, email: currentUser.email, user_metadata: currentUser.user_metadata } } }) } };
   return route("./auth.ts", {
     "server-only": {},
     "@/lib/supabase/admin": { createAdminClient: () => null },

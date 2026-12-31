@@ -33,7 +33,7 @@ Both commands leave a build in `.next` that points at the local database. Run
 ## Data
 
 Tests never delete anything: each run adds its own numbered season, so earlier
-ones pile up. Writes read the whole shop, so after ten or so runs they get
+ones pile up. Pages load the whole shop, so after ten or so runs they get
 noticeably slower. New migrations are added to the existing database, but editing
 an old one, or upgrading the `supabase` package, can need a fresh start. To erase the local test database:
 

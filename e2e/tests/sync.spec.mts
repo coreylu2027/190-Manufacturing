@@ -125,4 +125,6 @@ test("an administrator chooses which robots sync and starts one", async ({ admin
   await admin.getByRole("button", { name: `Remove ${name} from syncs` }).click();
   await admin.getByRole("button", { name: "Remove", exact: true }).click();
   await expect(row).toHaveCount(0);
+  // The card may still be refreshing; an intercepted request that outlives the test would fail it.
+  await admin.unrouteAll({ behavior: "ignoreErrors" });
 });

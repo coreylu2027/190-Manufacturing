@@ -35,6 +35,8 @@ test("write snapshots without identity tables load current part and assembly col
   const entities: string[] = [];
   const adapter = createSupabaseWriteAdapter({ url: "https://example.test", serviceKey: "test", fetch: async (input, init) => {
     const url = new URL(String(input));
+    // The scoped-write migration is not applied here, so the whole-shop state is read instead.
+    if (url.pathname.endsWith("manufacturing_write_state_for")) return Response.json({ code: "PGRST202" }, { status: 404 });
     if (url.pathname.endsWith("manufacturing_write_state")) return Response.json(state);
     const entity = url.searchParams.get("p_entity");
     if (entity) {
@@ -359,8 +361,26 @@ function withThreadedInsert(state: WriteState, overrides: Partial<NormalizedRow>
   return state;
 }
 
+/** What manufacturing_write_state_for returns: only the rows of the requirements behind the given IDs. */
+function scopedState(state: WriteState, { p_entity, p_ids }: { p_entity: string; p_ids: number[] }): WriteState {
+  const ids = new Set(state.rows[p_entity].filter((row) => p_ids.includes(row.id)).map((row) => p_entity === "requirements" ? row.id : row.requirement_id));
+  const requirements = state.rows.requirements.filter((row) => ids.has(row.id));
+  const operations = state.rows.operations.filter((row) => ids.has(row.requirement_id));
+  const reviews = state.reviews.filter((review) => ids.has(review.production_requirement_id) || operations.some((row) => row.id === review.operation_id));
+  return {
+    token: state.token,
+    rows: {
+      requirements, operations, finishing: state.rows.finishing.filter((row) => ids.has(row.requirement_id)),
+      parts: state.rows.parts.filter((part) => requirements.some((row) => row.part_id === part.id)),
+      assemblies: state.rows.assemblies.filter((assembly) => requirements.some((row) => row.assembly_id === assembly.id)),
+    },
+    reviews, retractions: state.retractions.filter((item) => reviews.some((review) => review.id === item.review_id)),
+  };
+}
+
 function harness(state: WriteState, commitResponse?: (body: Record<string, unknown>, attempt: number) => Response | Promise<Response>) {
   const commits: Record<string, unknown>[] = [];
+  const reads: string[] = [];
   let attempts = 0;
   const adapter = createSupabaseWriteAdapter({
     url: "https://example.test",
@@ -371,7 +391,13 @@ function harness(state: WriteState, commitResponse?: (body: Record<string, unkno
       assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer test-service-key");
       if (String(input).endsWith("/manufacturing_write_state")) {
         assert.equal(init?.method, "GET");
+        reads.push("whole shop");
         return Response.json(state);
+      }
+      if (String(input).endsWith("/manufacturing_write_state_for")) {
+        const scope = JSON.parse(String(init?.body)) as { p_entity: string; p_ids: number[] };
+        reads.push(`${scope.p_entity} ${scope.p_ids}`);
+        return Response.json(scopedState(state, scope));
       }
       assert.ok(String(input).endsWith("/manufacturing_rename_shop_account")
         || String(input).endsWith("/manufacturing_commit_with_qc_quantities")
@@ -386,8 +412,23 @@ function harness(state: WriteState, commitResponse?: (body: Record<string, unkno
       return commitResponse?.(body, attempts) ?? Response.json(body.p_result);
     },
   });
-  return { adapter, commits };
+  return { adapter, commits, reads };
 }
+
+test("shop-floor writes read only their own parts, and a rename reads the whole shop", async () => {
+  const state = withRequirement(fixture(), 21, 13);
+  const { adapter, commits, reads } = harness(state);
+  await adapter.applyQuantityAction(10, "claim", 1, ACTOR);
+  await adapter.applyQuantityActions("claim", [{ id: 10, quantity: 1 }, { id: 13, quantity: 1 }], ACTOR);
+  await adapter.assignOperations([{ id: 13, quantity: 1 }], { id: "00000000-0000-4000-8000-000000000191", name: "Sam S." }, ACTOR);
+  await adapter.updatePartLocation(21, "Shelf 1", ACTOR);
+  await adapter.updateRequirementNotes(20, "Deburr", ACTOR);
+  await adapter.previewForceQuality(20);
+  await assert.rejects(adapter.applyFabricationAction(30, "claim", ACTOR), /not available to claim/);
+  await adapter.renameMachinistAllocations(ACTOR.id, ACTOR.name, "Alex B.");
+  assert.deepEqual(reads, ["operations 10", "operations 10,13", "operations 13", "requirements 21", "requirements 20", "requirements 20", "finishing 30", "whole shop"]);
+  assert.equal(commits.length, 6);
+});
 
 test("quantity claims are planned and sent as one compare-and-swap transaction", async () => {
   const { adapter, commits } = harness(fixture());
@@ -1371,6 +1412,8 @@ test("sequential bulk writes read part and assembly identities once", async () =
   let commits = 0;
   const adapter = createSupabaseWriteAdapter({ url: "https://example.test", serviceKey: "test", fetch: async (input, init) => {
     const url = new URL(String(input));
+    // The scoped-write migration is not applied here, so the whole-shop state is read instead.
+    if (url.pathname.endsWith("manufacturing_write_state_for")) return Response.json({ code: "PGRST202" }, { status: 404 });
     if (url.pathname.endsWith("manufacturing_write_state")) return Response.json(state);
     const entity = url.searchParams.get("p_entity");
     if (entity) {

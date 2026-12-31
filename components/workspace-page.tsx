@@ -8,7 +8,7 @@ export async function WorkspacePage({ workspaceView }: { workspaceView: Workspac
   const user = await getAppUser();
 
   if (!user) redirect("/login");
-  await recordSiteVisit(user.id);
+  recordSiteVisit(user.id);
   if (!user.approved) redirect("/pending");
   if (["admin", "qc", "sync"].includes(workspaceView) && user.role !== "admin") redirect(WORKSPACE_ROUTES.operations);
 

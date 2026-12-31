@@ -325,6 +325,9 @@ test("write RPCs are server-only and every manufacturing table broadcasts a priv
           'public.manufacturing_update_requirement_notes(uuid,uuid,text,bigint,text,jsonb)','EXECUTE') then
           raise exception 'Manufacturing note update exposed to %', role_name;
         end if;
+        if has_function_privilege(role_name, 'public.manufacturing_write_state_for(text,bigint[])','EXECUTE') then
+          raise exception 'Scoped write state exposed to %', role_name;
+        end if;
       end loop;
       if not has_function_privilege('service_role',
         'public.manufacturing_commit(uuid,uuid,text,text,jsonb,jsonb,jsonb)','EXECUTE')
@@ -619,4 +622,85 @@ test("only administrators can assign work, and the history names them as the act
   }
   await assert.rejects(assign(admin, "reassign"), /Invalid manufacturing action/);
   await assign(machinist, "finishing_claim");
+});
+
+test("a scoped write ignores other parts but is refused when its own part changed", async () => {
+  const actor = "00000000-0000-4000-8000-000000000190";
+  type State = { token: string; rows: Record<string, { id: number }[]>; reviews: { id: number }[]; retractions: unknown[] };
+  const rows = async <T extends object>(query: string, params: unknown[] = []) => (await db.query<T>(query, params)).rows;
+  const read = async (entity: string, ids: number[]) =>
+    (await rows<{ state: State }>("select public.manufacturing_write_state_for($1, $2) state", [entity, ids]))[0].state;
+  const change = (entity: string, id: number, patch: object) => ({ entity, id, patch });
+  const commit = (token: string, changes: object[], { action = "claim", qc = null as object | null } = {}) =>
+    rows("select public.manufacturing_commit_with_qc_quantities(gen_random_uuid(), $1, $2, $3, $4, $5, '{}')",
+      [actor, action, token, JSON.stringify(changes), qc && JSON.stringify(qc)]);
+  const stale = { code: "PT409", message: "Manufacturing state changed" };
+  const outside = /reaches outside its snapshot/;
+
+  await db.exec(`
+    insert into manufacturing.parts(id, part_number, name) values(-401, 'P-401', 'Scoped');
+    insert into manufacturing.assemblies(id, assembly_number) values(-401, 'A-401');
+    insert into manufacturing.requirements(id, production_key, part_id, assembly_id, required_quantity, active_in_bom, status, qc_outcome)
+      values(-401, 'scope-a', -401, -401, 2, true, 'Ready for Manufacturing', 'Not Inspected'),
+        (-402, 'scope-b', null, null, 2, true, 'Ready for Manufacturing', 'Not Inspected');
+    insert into manufacturing.operations(id, operation_key, requirement_id, operation_number, machine, work_type, active_in_routing, status)
+      values(-401, 'scope-a|OP1', -401, 'OP1', 'Mill', 'Manufacturing', true, 'Ready'),
+        (-402, 'scope-b|OP1', -402, 'OP1', 'Mill', 'Manufacturing', true, 'Ready');
+    insert into manufacturing.finishing(id, production_key, requirement_id, active, machinist)
+      values(-401, 'scope-a', -401, true, ''), (-402, 'scope-b', -402, true, '');
+  `);
+
+  // Any row leads to its requirement, and only that requirement's rows come back.
+  for (const entity of ["requirements", "operations", "finishing"]) {
+    const { rows: scoped, token } = await read(entity, [-401]);
+    assert.match(token, /^r-401:[0-9a-f]{32}$/);
+    assert.deepEqual(Object.entries(scoped).map(([name, list]) => [name, list.map((row) => row.id)]).sort(),
+      [["assemblies", [-401]], ["finishing", [-401]], ["operations", [-401]], ["parts", [-401]], ["requirements", [-401]]]);
+  }
+  await assert.rejects(read("profiles", [1]), /Invalid write scope/);
+
+  // Work on another part, whichever is committed first, no longer refuses this one.
+  const [a, b] = [await read("operations", [-401]), await read("operations", [-402])];
+  await commit(b.token, [change("operations", -402, { status: "Blocked" })]);
+  await commit(a.token, [change("operations", -401, { status: "Blocked" })]);
+  await assert.rejects(commit(a.token, [change("operations", -401, { status: "Ready" })]), stale);
+
+  // Every kind of change to the part itself still refuses the write.
+  for (const sql of [
+    "update manufacturing.operations set status = 'Ready' where id = -401",
+    "update manufacturing.requirements set required_quantity = 3 where id = -401",
+    "update manufacturing.finishing set machinist = 'Someone' where id = -401",
+    "insert into manufacturing.operations(id, operation_key, requirement_id, work_type) values(-403, 'scope-a|OP2', -401, 'Manufacturing')",
+    // A duplicate of this part's operation counts even when it is filed under another requirement.
+    "insert into manufacturing.operations(id, operation_key, requirement_id, work_type) values(-404, 'scope-a|OP1', -402, 'Manufacturing')",
+    `insert into public.quality_control(production_requirement_id, result, reviewed_by, reviewed_at) values(-401, 'passed', '${actor}', now())`,
+    `insert into public.quality_control(operation_id, result, reviewed_by, reviewed_at) values(-401, 'passed', '${actor}', now())`,
+    "delete from manufacturing.operations where id = -403",
+  ]) {
+    const { token } = await read("requirements", [-401]);
+    await db.exec(sql);
+    await assert.rejects(commit(token, [change("requirements", -401, { machinist: "Late" })]), stale, sql);
+  }
+
+  // A scoped token cannot be used to write, review, move or annotate any other part.
+  const { token } = await read("requirements", [-401]);
+  for (const [entity, id] of [["requirements", -402], ["operations", -402], ["finishing", -402], ["operations", -999]] as const) {
+    await assert.rejects(commit(token, [change("requirements", -401, { machinist: "A" }), change(entity, id, { machinist: "B" })]), outside);
+  }
+  await assert.rejects(commit(token, [], { action: "qc_undo", qc: { requirement_id: -402 } }), outside);
+  await assert.rejects(commit(token, [], { action: "part_location", qc: { requirement_id: -402, location: "Shelf 1", location_updated_at: "2026-12-30T00:00:00Z" } }), outside);
+  const note = (id: number) => rows("select public.manufacturing_update_requirement_notes(gen_random_uuid(), $1, $2, $3, 'Deburr', '{}')", [actor, token, id]);
+  await assert.rejects(note(-402), outside);
+  for (const forged of ["r-401:", "r:d41d8cd98f00b204e9800998ecf8427e", token.replace("r-401", "r-401,-402"), `x${token}`]) {
+    await assert.rejects(commit(forged, []), stale, forged);
+  }
+
+  // The same token still works for its own part's note, and one token can span a bulk action's parts.
+  await note(-401);
+  const both = await read("operations", [-402, -401]);
+  assert.match(both.token, /^r-402,-401:/);
+  await commit(both.token, [change("requirements", -401, { machinist: "Bulk" }), change("requirements", -402, { machinist: "Bulk" })]);
+  await commit((await read("requirements", [-402])).token, [], { action: "part_location", qc: { requirement_id: -402, location: "Shelf 1", location_updated_at: "2026-12-30T00:00:00Z" } });
+  assert.deepEqual(await rows("select machinist, part_location, production_notes from manufacturing.requirements where id in (-401, -402) order by id desc"),
+    [{ machinist: "Bulk", part_location: null, production_notes: "Deburr" }, { machinist: "Bulk", part_location: "Shelf 1", production_notes: "" }]);
 });

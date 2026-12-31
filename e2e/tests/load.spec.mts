@@ -2,9 +2,9 @@ import type { Page } from "@playwright/test";
 import type { OperationsResponse } from "../../lib/types";
 import { expect, runState, test } from "../support/fixtures.mts";
 
-// Every write reads the whole shop, so a local database holding many test seasons is slower than a real one.
+// Claims on different parts must not wait for each other to retry, however many seasons the database holds.
 const claim = (page: Page, id: number, quantity: number) =>
-  page.request.patch(`/api/operations/${id}`, { data: { action: "claim", quantity }, timeout: 40_000 });
+  page.request.patch(`/api/operations/${id}`, { data: { action: "claim", quantity }, timeout: 10_000 });
 
 async function unclaimedWork(page: Page) {
   const { operations } = await (await page.request.get("/api/operations")).json() as OperationsResponse;

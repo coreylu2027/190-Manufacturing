@@ -104,6 +104,8 @@ async function loadSnapshotOnce(version: string) {
  */
 export async function getCurrentManufacturingSnapshot() {
   let version = await getManufacturingDataVersion();
+  // Already in memory: nothing is loaded, so no commit can slip in while it is.
+  if (latestSnapshot?.version === version) return latestSnapshot;
   let snapshot = await loadSnapshotOnce(version);
 
   // If a transaction committed while a cold cache entry was being built, use

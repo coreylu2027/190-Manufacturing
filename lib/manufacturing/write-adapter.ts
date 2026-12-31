@@ -25,11 +25,13 @@ import { ManufacturingWriteError } from "./errors.ts";
 export { ManufacturingWriteError };
 
 /**
- * The snapshot token covers the whole shop, so a commit also fails when somebody changed an
- * unrelated part after this action read the state. Nothing was committed.
+ * Something the plan read changed before the commit: one of its own requirements, or for a
+ * whole-shop write any part at all. Nothing was committed.
  */
 class StaleSnapshotError extends ManufacturingWriteError {}
-/** Each round of simultaneous writes may commit only one, so the last of N people can need N - 1 retries. */
+/** The database has no such function, so a migration has not been applied. */
+class MissingFunctionError extends ManufacturingWriteError {}
+/** Each round of conflicting writes may commit only one, so the last of N people can need N - 1 retries. */
 const STALE_SNAPSHOT_RETRIES = 24;
 const STALE_RETRY_DELAY_MS = 60;
 
@@ -58,6 +60,8 @@ export interface WriteState {
   reviews: QualityReviewRow[];
   retractions: Array<{ review_id: number }>;
 }
+/** The rows an action changes. It reads, and conflicts over, only the requirements behind them. */
+type WriteScope = { entity: "requirements" | "operations" | "finishing"; ids: readonly number[] };
 type Actor = { id: string; name: string };
 type Plan = ReturnType<typeof createWritePlan>;
 type ForceQualityPreview = ReturnType<Plan["previewForceQuality"]>;
@@ -94,7 +98,7 @@ export function createSupabaseWriteAdapter(config: AdapterConfig, { shareIdentit
         throw new ManufacturingWriteError("The manufacturing database is busy. Wait a moment and try again.", 503);
       }
       // PostgREST can't find the function.
-      if (error.code === "PGRST202") throw new ManufacturingWriteError("The database is missing a migration this feature needs.", 503);
+      if (error.code === "PGRST202") throw new MissingFunctionError("The database is missing a migration this feature needs.", 503);
       throw new ManufacturingWriteError("Supabase manufacturing transaction failed; no partial transaction was committed.", 502);
     }
     return response.json();
@@ -105,16 +109,18 @@ export function createSupabaseWriteAdapter(config: AdapterConfig, { shareIdentit
     try { return await rpc<T>(name, body); }
     catch (error) { if (error instanceof ManufacturingWriteError) throw error; return rpc<T>(name, body); }
   }
+  /** A null scope reads the whole shop, for actions that can reach any requirement. */
   async function transact<T>(
     actor: Actor,
     action: string,
+    scope: WriteScope | null,
     build: (plan: Plan, state: WriteState) => T,
     qc: object | ((result: T) => object) | null = null,
     commitRpc = "manufacturing_commit_with_qc_quantities",
   ) {
     assertActor(actor);
     return withFreshSnapshot(async () => {
-      const state = await writeState();
+      const state = await writeState(scope);
       const plan = createWritePlan(state.rows);
       let result: T;
       try { result = build(plan, state); }
@@ -126,12 +132,12 @@ export function createSupabaseWriteAdapter(config: AdapterConfig, { shareIdentit
    * Applies one action to many targets in a single compare-and-swap transaction.
    * A target that fails is reported without partial changes; the rest commit together.
    */
-  async function transactEach<Item, T>(actor: Actor, action: string, items: readonly Item[], build: (plan: Plan, state: WriteState, item: Item) => T) {
+  async function transactEach<Item, T>(actor: Actor, action: string, scope: WriteScope, items: readonly Item[], build: (plan: Plan, state: WriteState, item: Item) => T) {
     assertActor(actor);
     let results: PromiseSettledResult<T>[] = [];
     try {
       await withFreshSnapshot(async () => {
-        const state = await writeState();
+        const state = await writeState(scope);
         const plan = createWritePlan(state.rows);
         results = items.map((item): PromiseSettledResult<T> => {
           try { return { status: "fulfilled", value: plan.attempt(() => build(plan, state, item)) }; }
@@ -147,8 +153,17 @@ export function createSupabaseWriteAdapter(config: AdapterConfig, { shareIdentit
     }
     return results;
   }
-  async function writeState() {
-    const state = await rpc<WriteState>("manufacturing_write_state");
+  async function readState(scope: WriteScope | null) {
+    if (scope) {
+      try { return await rpc<WriteState>("manufacturing_write_state_for", { p_entity: scope.entity, p_ids: scope.ids }); }
+      // Until the scoped-write migration is applied, every write reads the whole shop.
+      catch (error) { if (!(error instanceof MissingFunctionError)) throw error; }
+    }
+    return rpc<WriteState>("manufacturing_write_state");
+  }
+  const requirementScope = (requirementId: number): WriteScope => ({ entity: "requirements", ids: [requirementId] });
+  async function writeState(scope: WriteScope | null) {
+    const state = await readState(scope);
     state.rows = await withIdentityRows(state);
     return state;
   }
@@ -189,7 +204,7 @@ export function createSupabaseWriteAdapter(config: AdapterConfig, { shareIdentit
   // A bulk request's sequential writes use part and assembly rows only to label
   // notifications, so they share one read instead of paging both tables per target.
   let sharedIdentities: Promise<NormalizedRow[][]> | null = null;
-  /** Adds the part and assembly rows that the write-state snapshot omits. */
+  /** Adds the part and assembly rows that the whole-shop write state omits. */
   async function withIdentityRows(state: WriteState) {
     if (state.rows.parts && state.rows.assemblies) return state.rows;
     let read = sharedIdentities;
@@ -313,7 +328,7 @@ export function createSupabaseWriteAdapter(config: AdapterConfig, { shareIdentit
     }) };
   }
   function commitQuantityAction(id: number, action: OperationQuantityAction, quantity: number, actor: Actor, handoff?: QuantityHandoff) {
-    return transact(actor, action, (plan, state) => quantityAction(plan, state, id, action, quantity, actor, handoff),
+    return transact(actor, action, { entity: "operations", ids: [id] }, (plan, state) => quantityAction(plan, state, id, action, quantity, actor, handoff),
       null, handoff?.location === undefined ? "manufacturing_commit_with_qc_quantities" : "manufacturing_commit_with_operation_location");
   }
   function fabricationAction(plan: Plan, state: WriteState, id: number, action: FabricationAction, actor: Actor) {
@@ -328,7 +343,7 @@ export function createSupabaseWriteAdapter(config: AdapterConfig, { shareIdentit
   }
   return {
     async previewForceQuality(requirementId: number) {
-      const state = await rpc<WriteState>("manufacturing_write_state");
+      const state = await readState(requirementScope(requirementId));
       assertForceEligible(state, requirementId);
       try { return { ...createWritePlan(state.rows).previewForceQuality(requirementId), token: forceQualityToken(state, requirementId) }; }
       catch (error) { throw asConflict(error); }
@@ -344,7 +359,7 @@ export function createSupabaseWriteAdapter(config: AdapterConfig, { shareIdentit
       if (result === "failed" && typeof notesOrBuilder === "string" && !notesOrBuilder.trim()) {
         return Promise.reject(new ManufacturingWriteError("Enter a reason for the QC failure", 400));
       }
-      return transact(actor, "qc_review", (plan, state) => {
+      return transact(actor, "qc_review", requirementScope(requirementId), (plan, state) => {
         assertForceEligible(state, requirementId);
         if (token !== null && token !== forceQualityToken(state, requirementId)) throw new ManufacturingWriteError("This part changed. Refresh the preview and review the affected work before submitting again.", 409);
         const preview = plan.forceCompletePrerequisites(requirementId, actor, reviewedAt);
@@ -394,7 +409,8 @@ export function createSupabaseWriteAdapter(config: AdapterConfig, { shareIdentit
     async applyQuantityActions(action: OperationQuantityAction, items: readonly QuantityTarget[], actor: Actor) {
       const results = new Array<PromiseSettledResult<ReturnType<typeof quantityAction>>>(items.length);
       const batched = [...items.entries()].filter(([, item]) => item.handoff?.location === undefined);
-      const batchedResults = batched.length === 0 ? [] : await transactEach(actor, action, batched, (plan, state, [, item]) =>
+      const batchedResults = batched.length === 0 ? [] : await transactEach(actor, action,
+        { entity: "operations", ids: batched.map(([, item]) => item.id) }, batched, (plan, state, [, item]) =>
         quantityAction(plan, state, item.id, action, item.quantity, actor, item.handoff));
       batched.forEach(([index], position) => { results[index] = batchedResults[position]; });
       for (const [index, item] of items.entries()) {
@@ -407,15 +423,15 @@ export function createSupabaseWriteAdapter(config: AdapterConfig, { shareIdentit
     /** An administrator claims available work for someone else, committed in one transaction. */
     async assignOperations(items: readonly Pick<QuantityTarget, "id" | "quantity">[], assignee: Actor, actor: Actor) {
       assertActor(assignee);
-      return transactEach(actor, "assign", items, (plan, state, item) => quantityAction(plan, state, item.id, "claim", item.quantity, assignee));
+      return transactEach(actor, "assign", { entity: "operations", ids: items.map((item) => item.id) }, items, (plan, state, item) => quantityAction(plan, state, item.id, "claim", item.quantity, assignee));
     },
     /** An administrator claims finishing jobs for someone else, committed in one transaction. */
     async assignFabricationJobs(ids: readonly number[], assignee: Actor, actor: Actor) {
       assertActor(assignee);
-      return transactEach(actor, "finishing_assign", ids, (plan, state, id) => fabricationAction(plan, state, id, "claim", assignee));
+      return transactEach(actor, "finishing_assign", { entity: "finishing", ids }, ids, (plan, state, id) => fabricationAction(plan, state, id, "claim", assignee));
     },
     stealOperationClaim(id: number, actor: Actor) {
-      return transact(actor, "steal", (plan, state) => {
+      return transact(actor, "steal", { entity: "operations", ids: [id] }, (plan, state) => {
         const row = operation(state, id);
         if (afterQc(state, row)) {
           assertEffectivePassedReview(state, Number(row.requirement_id), "Work after QC requires a current passed QC review");
@@ -424,7 +440,7 @@ export function createSupabaseWriteAdapter(config: AdapterConfig, { shareIdentit
       });
     },
     patchOperation(id: number, patch: OperationPatch, actor: Actor) {
-      return transact(actor, "patch_operation", (plan, state) => {
+      return transact(actor, "patch_operation", { entity: "operations", ids: [id] }, (plan, state) => {
         const row = operation(state, id);
         const requirement = state.rows.requirements.find(r => r.id === row.requirement_id);
         if (requirement?.qc_outcome === "Passed" && !afterQc(state, row)) {
@@ -441,17 +457,18 @@ export function createSupabaseWriteAdapter(config: AdapterConfig, { shareIdentit
       });
     },
     updateCamHandoff(id: number, patch: { completedBy: string; programPath: string; notes: string }, actor: Actor) {
-      return transact(actor, "cam_handoff", (plan, state) => { operation(state, id); return plan.updateCamHandoff(id, patch); });
+      return transact(actor, "cam_handoff", { entity: "operations", ids: [id] }, (plan, state) => { operation(state, id); return plan.updateCamHandoff(id, patch); });
     },
     applyFabricationAction(id: number, action: FabricationAction, actor: Actor) {
-      return transact(actor, action === "steal" ? "steal" : `finishing_${action}`, (plan, state) => fabricationAction(plan, state, id, action, actor));
+      return transact(actor, action === "steal" ? "steal" : `finishing_${action}`, { entity: "finishing", ids: [id] },
+        (plan, state) => fabricationAction(plan, state, id, action, actor));
     },
     /** Bulk finishing claim, release, or completion, committed in one transaction. */
     applyFabricationActions(action: Exclude<FabricationAction, "steal">, ids: readonly number[], actor: Actor) {
-      return transactEach(actor, `finishing_${action}`, ids, (plan, state, id) => fabricationAction(plan, state, id, action, actor));
+      return transactEach(actor, `finishing_${action}`, { entity: "finishing", ids }, ids, (plan, state, id) => fabricationAction(plan, state, id, action, actor));
     },
     renameMachinistAllocations(userId: string, oldName: string, newName: string) {
-      return transact({ id: userId, name: newName }, "rename", plan => {
+      return transact({ id: userId, name: newName }, "rename", null, plan => {
         plan.renameMachinistAllocations(userId, oldName, newName);
         return { oldName, newName };
       }, null, "manufacturing_rename_shop_account");
@@ -469,7 +486,7 @@ export function createSupabaseWriteAdapter(config: AdapterConfig, { shareIdentit
       if (result === "failed" && !notes.trim()) throw new ManufacturingWriteError("Enter a reason for the QC failure", 400);
       if (location === ROBOT_LOCATION) throw new ManufacturingWriteError("On Robot becomes available after QC passes and finishing is complete", 409);
       const reviewedAt = new Date().toISOString();
-      return transact(actor, "qc_review", (plan, state) => {
+      return transact(actor, "qc_review", requirementScope(requirementId), (plan, state) => {
         const requirementRow = assertWorkAllowed(state, requirementId);
         // A second review (e.g. from a stale page) would leave released post-QC work in place.
         if (hasCurrentPass(state, requirementId)) {
@@ -519,7 +536,7 @@ export function createSupabaseWriteAdapter(config: AdapterConfig, { shareIdentit
     async updateRequirementNotes(requirementId: number, notes: string, actor: Actor) {
       assertActor(actor);
       return withFreshSnapshot(async () => {
-        const state = await rpc<WriteState>("manufacturing_write_state");
+        const state = await readState(requirementScope(requirementId));
         requirement(state, requirementId);
         return idempotentRpc<{ requirementId: number; productionNotes: string }>("manufacturing_update_requirement_notes", {
           p_request_id: crypto.randomUUID(),
@@ -668,7 +685,7 @@ export function createSupabaseWriteAdapter(config: AdapterConfig, { shareIdentit
     },
     updatePassedQualityNotes(requirementId: number, notes: string, actor: Actor) {
       const reviewedAt = new Date().toISOString();
-      return transact(actor, "qc_review", (plan, state) => {
+      return transact(actor, "qc_review", requirementScope(requirementId), (plan, state) => {
         assertEffectivePassedReview(state, requirementId, "Only a current passed QC review can have its inspection notes updated");
         plan.patchRequirementQualityNote(requirementId, actor.name, notes, reviewedAt);
         return {
@@ -683,7 +700,7 @@ export function createSupabaseWriteAdapter(config: AdapterConfig, { shareIdentit
     updatePartLocation(requirementId: number, location: StorageLocation | null, actor: Actor) {
       if (location !== null && !isStorageLocation(location)) throw new ManufacturingWriteError("Invalid storage location", 400);
       const updatedAt = new Date().toISOString();
-      return transact(actor, "part_location", (_plan, state) => {
+      return transact(actor, "part_location", requirementScope(requirementId), (_plan, state) => {
         const requirementRow = requirement(state, requirementId);
         const finishingRequired = Boolean(requirementRow.finishing && requirementRow.finishing !== "None");
         const finishingComplete = isFinishingComplete({
@@ -711,7 +728,7 @@ export function createSupabaseWriteAdapter(config: AdapterConfig, { shareIdentit
       }, { requirement_id: requirementId, location, location_updated_at: updatedAt });
     },
     undoQualityReview(requirementId: number, actor: Actor) {
-      return transact(actor, "qc_undo", (plan, state) => {
+      return transact(actor, "qc_undo", requirementScope(requirementId), (plan, state) => {
         assertWorkAllowed(state, requirementId);
         if (requirement(state, requirementId).part_location === ROBOT_LOCATION) {
           throw new ManufacturingWriteError("Move the part off the robot before undoing QC", 409);
